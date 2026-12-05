@@ -42,7 +42,7 @@
     "!dist/**/*.test.*"
   ],
   "scripts": {
-    "build": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\" && tsc && chmod +x dist/bin/lwf.js",
+    "build": "rm -rf dist && tsc && chmod +x dist/bin/lwf.js",
     "watch": "tsc --watch",
     "lint": "biome lint .",
     "format": "biome format --write .",
