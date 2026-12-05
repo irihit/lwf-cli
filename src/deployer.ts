@@ -30,19 +30,29 @@ import {
   DeleteRoleCommand,
   NoSuchEntityException,
 } from '@aws-sdk/client-iam';
+import '@aws-sdk/signature-v4a';
 import {
   CloudFrontClient,
   GetDistributionConfigCommand,
   UpdateDistributionCommand,
   CreateFunctionCommand as CreateCfFunctionCommand,
   DescribeFunctionCommand as DescribeCfFunctionCommand,
+  GetFunctionCommand as GetCfFunctionCommand,
   UpdateFunctionCommand as UpdateCfFunctionCommand,
   PublishFunctionCommand as PublishCfFunctionCommand,
+  CreateKeyValueStoreCommand,
+  DescribeKeyValueStoreCommand as DescribeCfKvsCommand,
   CreateOriginAccessControlCommand,
   ListOriginAccessControlsCommand,
   type ListOriginAccessControlsCommandOutput,
   OriginAccessControlAlreadyExists,
 } from '@aws-sdk/client-cloudfront';
+import {
+  CloudFrontKeyValueStoreClient,
+  DescribeKeyValueStoreCommand as DescribeKvsDataCommand,
+  PutKeyCommand,
+  DeleteKeyCommand,
+} from '@aws-sdk/client-cloudfront-keyvaluestore';
 import * as ui from './ui.js';
 import { LwfConfig, DeployResult, PackageResult, DeploymentState } from './types.js';
 import { createPackage } from './packager.js';
@@ -460,6 +470,158 @@ export class Deployer {
       ui.info(
         `CloudFront OAC ${ui.colors.dim(oacId)} is ready. No existing origin in distribution ${ui.colors.bold(distId)} matched this function URL yet.`
       );
+    }
+  }
+
+  /**
+   * Get CloudFront KeyValueStore name for subdomain routing on a distribution.
+   */
+  getKvsName(distId: string): string {
+    return `lwf-routes-${distId.slice(0, 12).toLowerCase()}`;
+  }
+
+  /**
+   * Ensure the CloudFront KeyValueStore for subdomain routing exists and is READY.
+   */
+  async ensureCloudFrontKvs(distId: string, cfClient?: CloudFrontClient): Promise<string> {
+    const cf = cfClient ?? new CloudFrontClient({});
+    const kvsName = this.getKvsName(distId);
+
+    const waitUntilReady = async (initialArn?: string, initialStatus?: string): Promise<string> => {
+      let arn = initialArn;
+      let status = initialStatus;
+      for (let attempt = 0; attempt < 15; attempt++) {
+        if (arn && (!status || status === 'READY')) {
+          return arn;
+        }
+        if (status === 'FAILED') {
+          throw new Error(`CloudFront KeyValueStore '${kvsName}' entered FAILED state.`);
+        }
+        await this.sleep(2000);
+        const desc = await cf.send(new DescribeCfKvsCommand({ Name: kvsName }));
+        arn = desc.KeyValueStore?.ARN || arn;
+        status = desc.KeyValueStore?.Status;
+      }
+      if (arn && (!status || status === 'READY')) {
+        return arn;
+      }
+      throw new Error(
+        `Timed out waiting for CloudFront KeyValueStore '${kvsName}' to become READY (status: ${status || 'unknown'}).`
+      );
+    };
+
+    try {
+      const existing = await cf.send(new DescribeCfKvsCommand({ Name: kvsName }));
+      if (existing.KeyValueStore?.ARN) {
+        return await waitUntilReady(existing.KeyValueStore.ARN, existing.KeyValueStore.Status);
+      }
+    } catch (err: any) {
+      if (err.name !== 'EntityNotFound' && err.name !== 'ResourceNotFoundException') {
+        throw err;
+      }
+    }
+
+    ui.info(`Creating CloudFront KeyValueStore: ${ui.colors.bold(kvsName)}...`);
+    try {
+      const created = await cf.send(
+        new CreateKeyValueStoreCommand({
+          Name: kvsName,
+          Comment: 'Dynamic Subdomain Routing table managed by lwf',
+        })
+      );
+      const arn = await waitUntilReady(created.KeyValueStore?.ARN, created.KeyValueStore?.Status);
+      ui.success(`CloudFront KeyValueStore ready: ${ui.colors.dim(arn)}`);
+      return arn;
+    } catch (err: any) {
+      if (err.name === 'EntityAlreadyExists') {
+        const raced = await cf.send(new DescribeCfKvsCommand({ Name: kvsName }));
+        if (raced.KeyValueStore?.ARN) {
+          return await waitUntilReady(raced.KeyValueStore.ARN, raced.KeyValueStore.Status);
+        }
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Upsert a subdomain route entry into CloudFront KeyValueStore with ETag conflict retries.
+   */
+  async upsertSubdomainRouteInKvs(
+    kvsArn: string,
+    subdomain: string,
+    entry: { domain: string; oac: boolean; timeout: number },
+    kvsClient?: CloudFrontKeyValueStoreClient
+  ): Promise<void> {
+    const kvs = kvsClient ?? new CloudFrontKeyValueStoreClient({ region: 'us-east-1' });
+    const value = JSON.stringify(entry);
+    const maxAttempts = 3;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const desc = await kvs.send(new DescribeKvsDataCommand({ KvsARN: kvsArn }));
+      if (!desc.ETag) {
+        throw new Error(`Failed to retrieve ETag for CloudFront KeyValueStore '${kvsArn}'.`);
+      }
+      try {
+        await kvs.send(
+          new PutKeyCommand({
+            KvsARN: kvsArn,
+            Key: subdomain,
+            Value: value,
+            IfMatch: desc.ETag,
+          })
+        );
+        return;
+      } catch (err: any) {
+        if (err.name === 'ConflictException' && attempt < maxAttempts) {
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Delete a subdomain route entry from CloudFront KeyValueStore with ETag conflict retries.
+   */
+  async deleteSubdomainRouteFromKvs(
+    kvsArn: string,
+    subdomain: string,
+    kvsClient?: CloudFrontKeyValueStoreClient
+  ): Promise<void> {
+    const kvs = kvsClient ?? new CloudFrontKeyValueStoreClient({ region: 'us-east-1' });
+    const maxAttempts = 3;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let desc;
+      try {
+        desc = await kvs.send(new DescribeKvsDataCommand({ KvsARN: kvsArn }));
+      } catch (err: any) {
+        if (err.name === 'ResourceNotFoundException') {
+          return;
+        }
+        throw err;
+      }
+      if (!desc.ETag) {
+        throw new Error(`Failed to retrieve ETag for CloudFront KeyValueStore '${kvsArn}'.`);
+      }
+      try {
+        await kvs.send(
+          new DeleteKeyCommand({
+            KvsARN: kvsArn,
+            Key: subdomain,
+            IfMatch: desc.ETag,
+          })
+        );
+        return;
+      } catch (err: any) {
+        if (err.name === 'ResourceNotFoundException') {
+          return;
+        }
+        if (err.name === 'ConflictException' && attempt < maxAttempts) {
+          continue;
+        }
+        throw err;
+      }
     }
   }
 

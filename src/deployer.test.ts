@@ -5,14 +5,24 @@ import path from 'node:path';
 import os from 'node:os';
 import {
   CloudFrontClient,
+  CreateKeyValueStoreCommand,
   CreateOriginAccessControlCommand,
+  DescribeKeyValueStoreCommand as DescribeCfKvsCommand,
   GetDistributionConfigCommand,
   ListOriginAccessControlsCommand,
   UpdateDistributionCommand,
   DescribeFunctionCommand as DescribeCfFunctionCommand,
+  CreateFunctionCommand as CreateCfFunctionCommand,
+  GetFunctionCommand as GetCfFunctionCommand,
   UpdateFunctionCommand as UpdateCfFunctionCommand,
   PublishFunctionCommand as PublishCfFunctionCommand,
 } from '@aws-sdk/client-cloudfront';
+import {
+  CloudFrontKeyValueStoreClient,
+  DescribeKeyValueStoreCommand as DescribeKvsDataCommand,
+  PutKeyCommand,
+  DeleteKeyCommand,
+} from '@aws-sdk/client-cloudfront-keyvaluestore';
 import {
   LambdaClient,
   GetFunctionCommand,
@@ -856,6 +866,251 @@ export default {
         false,
         'Should not overwrite existing OriginAccessControlId'
       );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('ensureCloudFrontKvs returns existing READY KVS ARN without creating a new store', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-existing-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(cfgPath, `export default { lambda: { FunctionName: 'kvs-exist' } };`, 'utf-8');
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const expectedArn = 'arn:aws:cloudfront::123456789012:key-value-store/existing-kvs-id';
+      const cfCommands: any[] = [];
+      t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
+        cfCommands.push(cmd);
+        if (cmd instanceof DescribeCfKvsCommand) {
+          assert.equal(cmd.input.Name, 'lwf-routes-e1pdk09eskhj');
+          return {
+            ETag: 'ETAG-1',
+            KeyValueStore: {
+              Name: 'lwf-routes-e1pdk09eskhj',
+              ARN: expectedArn,
+              Status: 'READY',
+            },
+          };
+        }
+        throw new Error(`Unexpected CloudFront command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      assert.equal(deployer.getKvsName('E1PDK09ESKHJWT'), 'lwf-routes-e1pdk09eskhj');
+      const arn = await deployer.ensureCloudFrontKvs('E1PDK09ESKHJWT');
+      assert.equal(arn, expectedArn);
+      assert.equal(cfCommands.some((c) => c instanceof CreateKeyValueStoreCommand), false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('ensureCloudFrontKvs creates KVS when missing and polls until READY', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-create-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(cfgPath, `export default { lambda: { FunctionName: 'kvs-create' } };`, 'utf-8');
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const expectedArn = 'arn:aws:cloudfront::123456789012:key-value-store/new-kvs-id';
+      let describeCalls = 0;
+      const cfCommands: any[] = [];
+      t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
+        cfCommands.push(cmd);
+        if (cmd instanceof DescribeCfKvsCommand) {
+          describeCalls++;
+          if (describeCalls === 1) {
+            const err: any = new Error('KVS not found');
+            err.name = 'EntityNotFound';
+            throw err;
+          }
+          if (describeCalls === 2) {
+            return {
+              ETag: 'ETAG-PROV',
+              KeyValueStore: {
+                Name: cmd.input.Name,
+                ARN: expectedArn,
+                Status: 'PROVISIONING',
+              },
+            };
+          }
+          return {
+            ETag: 'ETAG-READY',
+            KeyValueStore: {
+              Name: cmd.input.Name,
+              ARN: expectedArn,
+              Status: 'READY',
+            },
+          };
+        }
+        if (cmd instanceof CreateKeyValueStoreCommand) {
+          assert.equal(cmd.input.Name, 'lwf-routes-e1pdk09eskhj');
+          return {
+            ETag: 'ETAG-INIT',
+            KeyValueStore: {
+              Name: cmd.input.Name,
+              ARN: expectedArn,
+              Status: 'PROVISIONING',
+            },
+          };
+        }
+        throw new Error(`Unexpected CloudFront command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      (deployer as any).sleep = async () => {};
+
+      const arn = await deployer.ensureCloudFrontKvs('E1PDK09ESKHJWT');
+      assert.equal(arn, expectedArn);
+      assert.equal(describeCalls, 3);
+      assert.equal(cfCommands.some((c) => c instanceof CreateKeyValueStoreCommand), true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('ensureCloudFrontKvs recovers from EntityAlreadyExists race condition', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-race-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(cfgPath, `export default { lambda: { FunctionName: 'kvs-race' } };`, 'utf-8');
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const expectedArn = 'arn:aws:cloudfront::123456789012:key-value-store/raced-kvs-id';
+      let describeCalls = 0;
+      t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof DescribeCfKvsCommand) {
+          describeCalls++;
+          if (describeCalls === 1) {
+            const err: any = new Error('Not found');
+            err.name = 'ResourceNotFoundException';
+            throw err;
+          }
+          return {
+            ETag: 'ETAG-RACED',
+            KeyValueStore: {
+              Name: cmd.input.Name,
+              ARN: expectedArn,
+              Status: 'READY',
+            },
+          };
+        }
+        if (cmd instanceof CreateKeyValueStoreCommand) {
+          const err: any = new Error('Already exists');
+          err.name = 'EntityAlreadyExists';
+          throw err;
+        }
+        throw new Error(`Unexpected CloudFront command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      const arn = await deployer.ensureCloudFrontKvs('E1PDK09ESKHJWT');
+      assert.equal(arn, expectedArn);
+      assert.equal(describeCalls, 2);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('upsertSubdomainRouteInKvs writes route JSON and retries on ConflictException', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-put-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(cfgPath, `export default { lambda: { FunctionName: 'kvs-put' } };`, 'utf-8');
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const kvsArn = 'arn:aws:cloudfront::123456789012:key-value-store/kvs-put-id';
+      let describeCalls = 0;
+      let putCalls = 0;
+      const putCommands: PutKeyCommand[] = [];
+
+      t.mock.method(CloudFrontKeyValueStoreClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof DescribeKvsDataCommand) {
+          describeCalls++;
+          return { ETag: `ETAG-V${describeCalls}` };
+        }
+        if (cmd instanceof PutKeyCommand) {
+          putCalls++;
+          putCommands.push(cmd);
+          if (putCalls === 1) {
+            const err: any = new Error('ETag mismatch');
+            err.name = 'ConflictException';
+            throw err;
+          }
+          return { ETag: 'ETAG-V3' };
+        }
+        throw new Error(`Unexpected KVS command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      await deployer.upsertSubdomainRouteInKvs(kvsArn, '42', {
+        domain: 'abc123.lambda-url.ap-northeast-1.on.aws',
+        oac: true,
+        timeout: 30,
+      });
+
+      assert.equal(describeCalls, 2);
+      assert.equal(putCalls, 2);
+      assert.equal(putCommands[0].input.IfMatch, 'ETAG-V1');
+      assert.equal(putCommands[1].input.IfMatch, 'ETAG-V2');
+      assert.equal(putCommands[1].input.KvsARN, kvsArn);
+      assert.equal(putCommands[1].input.Key, '42');
+      assert.deepEqual(JSON.parse(putCommands[1].input.Value || '{}'), {
+        domain: 'abc123.lambda-url.ap-northeast-1.on.aws',
+        oac: true,
+        timeout: 30,
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('deleteSubdomainRouteFromKvs retries on ConflictException and ignores ResourceNotFoundException', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-del-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(cfgPath, `export default { lambda: { FunctionName: 'kvs-del' } };`, 'utf-8');
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const kvsArn = 'arn:aws:cloudfront::123456789012:key-value-store/kvs-del-id';
+      let describeCalls = 0;
+      let deleteCalls = 0;
+
+      t.mock.method(CloudFrontKeyValueStoreClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof DescribeKvsDataCommand) {
+          describeCalls++;
+          return { ETag: `ETAG-DEL-${describeCalls}` };
+        }
+        if (cmd instanceof DeleteKeyCommand) {
+          deleteCalls++;
+          if (deleteCalls === 1) {
+            const err: any = new Error('Conflict');
+            err.name = 'ConflictException';
+            throw err;
+          }
+          if (deleteCalls === 2) {
+            assert.equal(cmd.input.IfMatch, 'ETAG-DEL-2');
+            assert.equal(cmd.input.Key, '42');
+            const err: any = new Error('Key not found');
+            err.name = 'ResourceNotFoundException';
+            throw err;
+          }
+          return { ETag: 'ETAG-DEL-3' };
+        }
+        throw new Error(`Unexpected KVS command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      await deployer.deleteSubdomainRouteFromKvs(kvsArn, '42');
+
+      assert.equal(describeCalls, 2);
+      assert.equal(deleteCalls, 2);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
