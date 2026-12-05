@@ -17,12 +17,15 @@ export default defineConfig({
     },
   },
   // CloudFront Subdomain Routing (Preview / Tenant Environments)
-  // Allows accessing preview via https://${subdomain}.preview.example.com
+  // Routes traffic via CloudFront KeyValueStore + cf.updateRequestOrigin() without mutating Origins:
+  // https://${subdomain}.preview.example.com
   CloudFront: {
     DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
     OAC: true,
     SubdomainRouting: {
       Domain: 'preview.example.com',
+      // Optional: pass a Terraform-managed KeyValueStore ARN to skip automatic Function/Distribution attachment
+      // KeyValueStoreArn: 'arn:aws:cloudfront::123456789012:key-value-store/your-kvs-id',
     },
   },
 });
