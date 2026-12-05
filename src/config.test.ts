@@ -507,4 +507,101 @@ export default {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test('parses CloudFront.SubdomainRouting.KeyValueStoreArn in PascalCase and camelCase', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-arn-'));
+    try {
+      const kvsArn = 'arn:aws:cloudfront::123456789012:key-value-store/11111111-2222-3333-4444-555555555555';
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  Lambda: { FunctionName: 'kvs-app' },
+  CloudFront: {
+    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+    SubdomainRouting: {
+      Domain: 'preview.example.com',
+      KeyValueStoreArn: '${kvsArn}',
+    },
+  },
+};
+`,
+        'utf-8'
+      );
+
+      const config = await loadConfig(cfgPath, { subdomain: '42' });
+      assert.equal(config.CloudFront?.SubdomainRouting?.KeyValueStoreArn, kvsArn);
+      assert.equal(config.cloudfront?.subdomainRouting?.keyValueStoreArn, kvsArn);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('supports KeyValueStoreArn aliases and variable interpolation', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-alias-'));
+    const prevEnv = process.env.TEST_KVS_ID;
+    process.env.TEST_KVS_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    try {
+      const aliases = ['keyValueStoreArn', 'KvsArn', 'kvsArn', 'key_value_store_arn'];
+      for (const alias of aliases) {
+        const cfgPath = path.join(tmpDir, `lwf-${alias}.config.json`);
+        fs.writeFileSync(
+          cfgPath,
+          JSON.stringify({
+            Lambda: { FunctionName: 'kvs-alias-app' },
+            CloudFront: {
+              DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+              SubdomainRouting: {
+                Domain: 'preview.example.com',
+                [alias]: 'arn:aws:cloudfront::123456789012:key-value-store/${TEST_KVS_ID}',
+              },
+            },
+          }),
+          'utf-8'
+        );
+
+        const config = await loadConfig(cfgPath, { subdomain: '7' });
+        const expected =
+          'arn:aws:cloudfront::123456789012:key-value-store/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+        assert.equal(config.cloudfront?.subdomainRouting?.keyValueStoreArn, expected, `alias=${alias}`);
+        assert.equal(config.CloudFront?.SubdomainRouting?.KeyValueStoreArn, expected, `alias=${alias}`);
+      }
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.TEST_KVS_ID;
+      } else {
+        process.env.TEST_KVS_ID = prevEnv;
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('leaves KeyValueStoreArn undefined when omitted', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-omit-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  Lambda: { FunctionName: 'kvs-omit-app' },
+  CloudFront: {
+    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+    SubdomainRouting: {
+      Domain: 'preview.example.com',
+    },
+  },
+};
+`,
+        'utf-8'
+      );
+
+      const config = await loadConfig(cfgPath, { subdomain: '12' });
+      assert.equal(config.cloudfront?.subdomainRouting?.keyValueStoreArn, undefined);
+      assert.equal(config.CloudFront?.SubdomainRouting?.KeyValueStoreArn, undefined);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

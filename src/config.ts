@@ -370,6 +370,17 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
             ? subConfig.Domain || subConfig.domain
             : undefined;
         const domain = rawDomain ? interpolate(String(rawDomain), vars) : undefined;
+        const rawKvsArn =
+          typeof subConfig === 'object'
+            ? subConfig.KeyValueStoreArn ||
+              subConfig.KvsArn ||
+              subConfig.keyValueStoreArn ||
+              subConfig.kvsArn ||
+              subConfig.key_value_store_arn
+            : undefined;
+        const keyValueStoreArn = rawKvsArn
+          ? interpolate(String(rawKvsArn), vars).trim() || undefined
+          : undefined;
         const resolvedSub = subdomain || 'preview';
         let previewUrl: string | undefined = undefined;
         if (domain) {
@@ -382,9 +393,11 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
           domain,
           subdomain: resolvedSub,
           previewUrl,
+          keyValueStoreArn,
           Domain: domain,
           Subdomain: resolvedSub,
           PreviewUrl: previewUrl,
+          KeyValueStoreArn: keyValueStoreArn,
         };
       }
 
