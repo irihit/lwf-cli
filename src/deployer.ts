@@ -38,6 +38,10 @@ import {
   DescribeFunctionCommand as DescribeCfFunctionCommand,
   UpdateFunctionCommand as UpdateCfFunctionCommand,
   PublishFunctionCommand as PublishCfFunctionCommand,
+  CreateOriginAccessControlCommand,
+  ListOriginAccessControlsCommand,
+  type ListOriginAccessControlsCommandOutput,
+  OriginAccessControlAlreadyExists,
 } from '@aws-sdk/client-cloudfront';
 import * as ui from './ui.js';
 import { LwfConfig, DeployResult, PackageResult, DeploymentState } from './types.js';
@@ -271,7 +275,11 @@ export class Deployer {
     }
 
     // Configure Permissions: CloudFront vs Public
-    if (this.config.cloudfront && this.config.cloudfront.distributionArns.length > 0) {
+    if (
+      this.config.cloudfront &&
+      this.config.cloudfront.distributionArns.length > 0 &&
+      useCloudFrontOac
+    ) {
       ui.info(`[${region}] Configuring CloudFront distribution permissions...`);
       for (const distArn of this.config.cloudfront.distributionArns) {
         const distId = distArn.split('/').pop() || 'dist';
@@ -296,7 +304,7 @@ export class Deployer {
           }
         }
       }
-    } else if (this.config.auth === 'none') {
+    } else if (authType === 'NONE') {
       try {
         await lambda.send(
           new AddPermissionCommand({
@@ -318,11 +326,150 @@ export class Deployer {
   }
 
   /**
+   * Get CloudFront Origin Access Control (OAC) name for Lambda Function URLs.
+   */
+  getOacName(): string {
+    return 'lwf-lambda-oac';
+  }
+
+  /**
+   * Ensure a CloudFront Origin Access Control (OAC) for Lambda Function URLs exists.
+   */
+  async ensureCloudFrontOac(cfClient?: CloudFrontClient): Promise<string> {
+    const cf = cfClient ?? new CloudFrontClient({});
+    const oacName = this.getOacName();
+
+    const findExistingOac = async (): Promise<string | undefined> => {
+      let marker: string | undefined = undefined;
+      do {
+        const listRes: ListOriginAccessControlsCommandOutput = await cf.send(
+          new ListOriginAccessControlsCommand(marker ? { Marker: marker } : {})
+        );
+        const items = listRes.OriginAccessControlList?.Items || [];
+        const match = items.find(
+          (item) =>
+            item.Name === oacName &&
+            item.OriginAccessControlOriginType === 'lambda'
+        );
+        if (match?.Id) {
+          return match.Id;
+        }
+        const conflicting = items.find((item) => item.Name === oacName);
+        if (conflicting) {
+          throw new Error(
+            `Origin Access Control '${oacName}' already exists with origin type '${conflicting.OriginAccessControlOriginType}' instead of 'lambda'.`
+          );
+        }
+        marker = listRes.OriginAccessControlList?.IsTruncated
+          ? listRes.OriginAccessControlList.NextMarker
+          : undefined;
+      } while (marker);
+      return undefined;
+    };
+
+    const existingId = await findExistingOac();
+    if (existingId) {
+      return existingId;
+    }
+
+    ui.info(`Creating CloudFront Origin Access Control: ${ui.colors.bold(oacName)}...`);
+    try {
+      const createRes = await cf.send(
+        new CreateOriginAccessControlCommand({
+          OriginAccessControlConfig: {
+            Name: oacName,
+            Description: 'Origin Access Control for Lambda Function URLs (managed by lwf)',
+            OriginAccessControlOriginType: 'lambda',
+            SigningBehavior: 'always',
+            SigningProtocol: 'sigv4',
+          },
+        })
+      );
+      const oacId = createRes.OriginAccessControl?.Id;
+      if (!oacId) {
+        throw new Error(`Failed to create CloudFront Origin Access Control '${oacName}'.`);
+      }
+      ui.success(`Created CloudFront Origin Access Control: ${ui.colors.dim(oacId)}`);
+      return oacId;
+    } catch (err: any) {
+      if (
+        err instanceof OriginAccessControlAlreadyExists ||
+        err.name === 'OriginAccessControlAlreadyExists'
+      ) {
+        const racedId = await findExistingOac();
+        if (racedId) {
+          return racedId;
+        }
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Ensure CloudFront OAC is attached to matching Lambda Function URL origins on a distribution.
+   */
+  async syncCloudFrontOac(
+    distArn: string,
+    endpointUrls: string[],
+    resolvedOacId?: string
+  ): Promise<void> {
+    const distId = distArn.split('/').pop() || distArn;
+    const cf = new CloudFrontClient({});
+    const oacId = resolvedOacId || (await this.ensureCloudFrontOac(cf));
+    const originId = `lwf-origin-${this.config.name}`;
+    const endpointDomains = new Set(
+      endpointUrls
+        .map((url) => url.replace(/^https?:\/\//, '').replace(/\/.*$/, ''))
+        .filter(Boolean)
+    );
+
+    const { DistributionConfig, ETag } = await cf.send(
+      new GetDistributionConfigCommand({ Id: distId })
+    );
+
+    if (!DistributionConfig) {
+      throw new Error(`Failed to retrieve configuration for CloudFront distribution ${distId}`);
+    }
+
+    const origins = DistributionConfig.Origins?.Items || [];
+    let matchedCount = 0;
+    let updatedCount = 0;
+
+    for (const origin of origins) {
+      if (origin.Id === originId || (origin.DomainName && endpointDomains.has(origin.DomainName))) {
+        matchedCount++;
+        if (!origin.OriginAccessControlId) {
+          origin.OriginAccessControlId = oacId;
+          updatedCount++;
+        }
+      }
+    }
+
+    if (updatedCount > 0) {
+      await cf.send(
+        new UpdateDistributionCommand({
+          Id: distId,
+          DistributionConfig,
+          IfMatch: ETag,
+        })
+      );
+      ui.success(
+        `Attached CloudFront OAC ${ui.colors.dim(oacId)} to ${updatedCount} origin(s) in distribution ${ui.colors.bold(distId)}.`
+      );
+    } else if (matchedCount === 0) {
+      ui.info(
+        `CloudFront OAC ${ui.colors.dim(oacId)} is ready. No existing origin in distribution ${ui.colors.bold(distId)} matched this function URL yet.`
+      );
+    }
+  }
+
+  /**
    * Sync CloudFront Origin and Subdomain Routing Behavior / Function.
    */
   async syncCloudFrontSubdomainRouting(
     distArn: string,
-    endpointUrl: string
+    endpointUrl: string,
+    resolvedOacId?: string
   ): Promise<void> {
     const distId = distArn.split('/').pop() || distArn;
     const cf = new CloudFrontClient({});
@@ -332,6 +479,10 @@ export class Deployer {
     const originId = `lwf-origin-${this.config.name}`;
     const subdomain =
       this.config.cloudfront?.subdomainRouting?.subdomain || 'preview';
+    const useCloudFrontOac = this.config.cloudfront?.oac ?? false;
+    const oacId = useCloudFrontOac
+      ? resolvedOacId || (await this.ensureCloudFrontOac(cf))
+      : '';
 
     ui.info(`Updating CloudFront distribution ${ui.colors.bold(distId)} with origin '${originId}'...`);
 
@@ -349,6 +500,7 @@ export class Deployer {
     const newOrigin = {
       Id: originId,
       DomainName: domainName,
+      OriginAccessControlId: oacId,
       CustomOriginConfig: {
         HTTPPort: 80,
         HTTPSPort: 443,
@@ -669,18 +821,49 @@ function handler(event) {
       }
     }
 
-    // 4. Configure CloudFront Subdomain Routing (if enabled)
-    if (this.config.cloudfront?.subdomainRouting?.enabled && Object.keys(endpoints).length > 0) {
-      ui.step(4, 5, 'Synchronizing CloudFront subdomain routing & origin');
-      const firstEndpoint = Object.values(endpoints)[0];
-      for (const distArn of this.config.cloudfront.distributionArns) {
+    // 4. Configure CloudFront Origin Access Control / Subdomain Routing (if configured)
+    if (
+      this.config.cloudfront &&
+      this.config.cloudfront.distributionArns.length > 0 &&
+      Object.keys(endpoints).length > 0
+    ) {
+      const endpointList = Object.values(endpoints);
+      if (this.config.cloudfront.subdomainRouting?.enabled) {
+        ui.step(4, 5, 'Synchronizing CloudFront subdomain routing & origin');
+        const firstEndpoint = endpointList[0];
         try {
-          await this.syncCloudFrontSubdomainRouting(distArn, firstEndpoint);
+          const sharedOacId = this.config.cloudfront.oac
+            ? await this.ensureCloudFrontOac()
+            : undefined;
+          for (const distArn of this.config.cloudfront.distributionArns) {
+            try {
+              await this.syncCloudFrontSubdomainRouting(distArn, firstEndpoint, sharedOacId);
+            } catch (err: any) {
+              ui.warn(`CloudFront subdomain routing notice: ${err.message}`);
+            }
+          }
         } catch (err: any) {
-          ui.warn(`CloudFront subdomain routing notice: ${err.message}`);
+          ui.warn(`CloudFront OAC notice: ${err.message}`);
         }
+        ui.step(5, 5, 'Finalizing deployment');
+      } else if (this.config.cloudfront.oac) {
+        ui.step(4, 5, 'Synchronizing CloudFront Origin Access Control (OAC)');
+        try {
+          const sharedOacId = await this.ensureCloudFrontOac();
+          for (const distArn of this.config.cloudfront.distributionArns) {
+            try {
+              await this.syncCloudFrontOac(distArn, endpointList, sharedOacId);
+            } catch (err: any) {
+              ui.warn(`CloudFront OAC notice: ${err.message}`);
+            }
+          }
+        } catch (err: any) {
+          ui.warn(`CloudFront OAC notice: ${err.message}`);
+        }
+        ui.step(5, 5, 'Finalizing deployment');
+      } else {
+        ui.step(4, 4, 'Finalizing endpoints and routing');
       }
-      ui.step(5, 5, 'Finalizing deployment');
     } else {
       ui.step(4, 4, 'Finalizing endpoints and routing');
     }
