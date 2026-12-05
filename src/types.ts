@@ -24,10 +24,15 @@ export type LwfFunctionUrlInput = Partial<
 export interface LwfSubdomainRoutingInput {
   Domain?: string; // Base domain, e.g. "preview.example.com"
   Enabled?: boolean;
+  KeyValueStoreArn?: string;
+  KvsArn?: string;
 
   // Compatibility aliases
   domain?: string;
   enabled?: boolean;
+  keyValueStoreArn?: string;
+  kvsArn?: string;
+  key_value_store_arn?: string;
 }
 
 export interface LwfSubdomainRoutingConfig {
@@ -35,11 +40,13 @@ export interface LwfSubdomainRoutingConfig {
   domain?: string;
   subdomain: string; // Active resolved subdomain (e.g. "42", "feat-login", "staging")
   previewUrl?: string; // e.g. "https://42.preview.example.com"
+  keyValueStoreArn?: string;
 
   // PascalCase aliases
   Domain?: string;
   Subdomain: string;
   PreviewUrl?: string;
+  KeyValueStoreArn?: string;
 }
 
 export interface LwfCloudFrontConfigInput {

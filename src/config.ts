@@ -372,6 +372,25 @@ export async function loadConfig(
         const rawDomain =
           typeof subConfig === 'object' ? subConfig.Domain || subConfig.domain : undefined;
         const domain = rawDomain ? interpolate(String(rawDomain), vars) : undefined;
+        const rawKvsArn =
+          typeof subConfig === 'object'
+            ? (subConfig.KeyValueStoreArn ??
+              subConfig.KvsArn ??
+              subConfig.keyValueStoreArn ??
+              subConfig.kvsArn ??
+              subConfig.key_value_store_arn)
+            : undefined;
+        let keyValueStoreArn: string | undefined;
+        if (rawKvsArn !== undefined && rawKvsArn !== null) {
+          const resolvedKvsArn = interpolate(String(rawKvsArn), vars).trim();
+          const kvsArnPattern = /^arn:aws[^:]*:cloudfront::\d{12}:key-value-store\/[a-zA-Z0-9-]+$/;
+          if (!resolvedKvsArn || !kvsArnPattern.test(resolvedKvsArn)) {
+            throw new ConfigError(
+              `Invalid CloudFront.SubdomainRouting.KeyValueStoreArn '${resolvedKvsArn}'. Expected a valid CloudFront KeyValueStore ARN (e.g. arn:aws:cloudfront::123456789012:key-value-store/<id>).`,
+            );
+          }
+          keyValueStoreArn = resolvedKvsArn;
+        }
         const resolvedSub = subdomain || 'preview';
         let previewUrl: string | undefined;
         if (domain) {
@@ -384,9 +403,11 @@ export async function loadConfig(
           domain,
           subdomain: resolvedSub,
           previewUrl,
+          keyValueStoreArn,
           Domain: domain,
           Subdomain: resolvedSub,
           PreviewUrl: previewUrl,
+          KeyValueStoreArn: keyValueStoreArn,
         };
       }
 

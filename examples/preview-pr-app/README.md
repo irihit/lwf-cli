@@ -13,14 +13,40 @@ This example demonstrates deploying on-demand preview or tenant environments to 
    ```
 3. `lwf`:
    - Deploys the Lambda Web Function named `my-web-app-42`.
-   - Protects the function using CloudFront OAC.
-   - Registers a new Origin `lwf-origin-my-web-app-42` in your existing CloudFront distribution.
-   - Sets up or updates the edge routing function so traffic to `42.preview.example.com` automatically routes to this environment!
+   - Protects the Function URL with `AWS_IAM` and grants `lambda:InvokeFunctionUrl` scoped to your CloudFront Distribution ARN.
+   - Provisions a CloudFront KeyValueStore (KVS) and static CloudFront Functions 2.0 router (`cf.updateRequestOrigin()`) once—**never mutating `DistributionConfig.Origins`**.
+   - Writes `42 -> { domain, oac, timeout }` into KVS so traffic to `42.preview.example.com` routes instantly to this environment alongside any number of concurrent PR previews.
 4. When deleting the preview environment:
    ```bash
    npx lwf destroy --subdomain 42 --yes
    ```
-   This deletes the Lambda function and safely unregisters the Origin from CloudFront.
+   This deletes the Lambda function and removes key `42` from KVS without modifying your CloudFront distribution.
+
+---
+
+## Using with Terraform-Managed CloudFront
+
+Because `lwf` never modifies `Origins`, it coexists cleanly with Terraform:
+
+### Option A: Auto-managed mode (default, minimal Terraform config)
+Let `lwf` automatically create the KVS and router function, and add one `ignore_changes` line to your `aws_cloudfront_distribution`:
+
+```hcl
+resource "aws_cloudfront_distribution" "preview" {
+  # ... your standard CloudFront configuration ...
+
+  lifecycle {
+    ignore_changes = [default_cache_behavior[0].function_association]
+  }
+}
+```
+
+### Option B: Strict IaC mode (zero `ignore_changes`)
+Provision the `aws_cloudfront_key_value_store` and `aws_cloudfront_function` in Terraform, and pass `KeyValueStoreArn` in `lwf.config.ts`. In this mode, `lwf` only updates KVS keys (`PutKey` / `DeleteKey`) and never touches the distribution or function.
+
+Each KVS entry written by `lwf` uses:
+- **Key**: `<subdomain>` (e.g. `42`, `feat-login`)
+- **Value** (JSON): `{"domain":"<function-url-host>","oac":true|false,"timeout":<1..60>}`
 
 ---
 

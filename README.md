@@ -186,9 +186,12 @@ export default defineConfig({
     // Enable Origin Access Control (OAC) to secure endpoint and block direct internet traffic
     OAC: true,
 
-    // On-demand Preview / Tenant Environments via Subdomain Routing:
+    // On-demand Preview / Tenant Environments via Subdomain Routing (CloudFront KVS + cf.updateRequestOrigin):
     SubdomainRouting: {
       Domain: 'preview.example.com',
+      // Optional: bring your own Terraform-managed CloudFront KeyValueStore ARN
+      // (When set, lwf only updates KVS entries and never modifies the Distribution or CloudFront Function)
+      // KeyValueStoreArn: 'arn:aws:cloudfront::123456789012:key-value-store/your-kvs-id',
     },
   },
 
