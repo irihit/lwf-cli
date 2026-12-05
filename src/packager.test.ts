@@ -12,7 +12,7 @@ describe('packager', () => {
     assert.equal(shouldExclude('.git/config', DEFAULT_EXCLUDES), true);
     assert.equal(shouldExclude('.env', DEFAULT_EXCLUDES), true);
     assert.equal(shouldExclude('.env.production', DEFAULT_EXCLUDES), true);
-    assert.equal(shouldExclude('.lwf/state.json', DEFAULT_EXCLUDES), true);
+    assert.equal(shouldExclude('.lwf/artifact.json', DEFAULT_EXCLUDES), true);
     assert.equal(shouldExclude('.lwf/my-app-latest.zip', DEFAULT_EXCLUDES), true);
     assert.equal(shouldExclude('lwf.config.ts', DEFAULT_EXCLUDES), true);
     assert.equal(shouldExclude('lwf.config.json', DEFAULT_EXCLUDES), true);
