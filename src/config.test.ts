@@ -604,4 +604,67 @@ export default {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test('rejects empty interpolated KeyValueStoreArn with ConfigError instead of falling back to auto mode', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-empty-'));
+    const prevEnv = process.env.UNSET_KVS_ARN;
+    delete process.env.UNSET_KVS_ARN;
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  Lambda: { FunctionName: 'kvs-empty-app' },
+  CloudFront: {
+    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+    SubdomainRouting: {
+      Domain: 'preview.example.com',
+      KeyValueStoreArn: '\${UNSET_KVS_ARN}',
+    },
+  },
+};
+`,
+        'utf-8'
+      );
+
+      await assert.rejects(
+        async () => await loadConfig(cfgPath, { subdomain: '42' }),
+        /KeyValueStoreArn/
+      );
+    } finally {
+      if (prevEnv !== undefined) process.env.UNSET_KVS_ARN = prevEnv;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('rejects malformed KeyValueStoreArn with ConfigError', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-invalid-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  Lambda: { FunctionName: 'kvs-invalid-app' },
+  CloudFront: {
+    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+    SubdomainRouting: {
+      Domain: 'preview.example.com',
+      KeyValueStoreArn: 'not-a-valid-kvs-arn',
+    },
+  },
+};
+`,
+        'utf-8'
+      );
+
+      await assert.rejects(
+        async () => await loadConfig(cfgPath, { subdomain: '42' }),
+        /KeyValueStoreArn/
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

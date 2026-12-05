@@ -44,6 +44,10 @@ resource "aws_cloudfront_distribution" "preview" {
 ### Option B: Strict IaC mode (zero `ignore_changes`)
 Provision the `aws_cloudfront_key_value_store` and `aws_cloudfront_function` in Terraform, and pass `KeyValueStoreArn` in `lwf.config.ts`. In this mode, `lwf` only updates KVS keys (`PutKey` / `DeleteKey`) and never touches the distribution or function.
 
+Each KVS entry written by `lwf` uses:
+- **Key**: `<subdomain>` (e.g. `42`, `feat-login`)
+- **Value** (JSON): `{"domain":"<function-url-host>","oac":true|false,"timeout":<1..60>}`
+
 ---
 
 ## Testing locally with dry-run

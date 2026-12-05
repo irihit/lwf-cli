@@ -635,6 +635,9 @@ const kvsHandle = cf.kvs();
 
 async function handler(event) {
   var request = event.request;
+  if (request.headers['x-lwf-routed-subdomain']) {
+    delete request.headers['x-lwf-routed-subdomain'];
+  }
   var host = request.headers.host ? request.headers.host.value : '';
   var sub = host.split('.')[0];
   if (!sub) {
@@ -744,7 +747,7 @@ async function handler(event) {
     // 1. Ensure CloudFront KeyValueStore exists and is READY
     const kvsArn = await this.ensureCloudFrontKvs(distId, cf);
 
-    // 2. Ensure static Subdomain Routing CloudFront Function exists and is linked to KVS
+    // 2. Ensure static Subdomain Routing CloudFront Function exists in LIVE stage and is linked to KVS
     const fnName = `lwf-subdomain-router-${distId.slice(0, 12).toLowerCase()}`;
     const fnCodeStr = this.buildSubdomainRouterFunctionCode();
     const fnCode = Buffer.from(fnCodeStr);
@@ -757,35 +760,50 @@ async function handler(event) {
       },
     };
 
-    let functionArn = '';
-    try {
-      const desc = await cf.send(new DescribeCfFunctionCommand({ Name: fnName }));
-      functionArn = desc.FunctionSummary?.FunctionMetadata?.FunctionARN || '';
-      const existingConfig = desc.FunctionSummary?.FunctionConfig;
-      const runtimeMatches = existingConfig?.Runtime === 'cloudfront-js-2.0';
-      const kvsMatches = (existingConfig?.KeyValueStoreAssociations?.Items || []).some(
-        (a) => a.KeyValueStoreARN === kvsArn
-      );
-
-      let codeMatches = false;
-      if (runtimeMatches && kvsMatches) {
+    const ensureLiveRouterFunction = async (): Promise<string> => {
+      const checkLiveMatches = async (): Promise<{ matched: boolean; arn: string } | null> => {
         try {
-          const liveFn = await cf.send(
-            new GetCfFunctionCommand({ Name: fnName, Stage: 'LIVE' })
+          const liveDesc = await cf.send(
+            new DescribeCfFunctionCommand({ Name: fnName, Stage: 'LIVE' })
           );
-          if (liveFn.FunctionCode) {
-            codeMatches = Buffer.from(liveFn.FunctionCode).toString('utf-8') === fnCodeStr;
-          }
-        } catch {
-          codeMatches = false;
-        }
-      }
+          const liveArn = liveDesc.FunctionSummary?.FunctionMetadata?.FunctionARN || '';
+          const liveConfig = liveDesc.FunctionSummary?.FunctionConfig;
+          const runtimeMatches = liveConfig?.Runtime === 'cloudfront-js-2.0';
+          const kvsMatches = (liveConfig?.KeyValueStoreAssociations?.Items || []).some(
+            (a) => a.KeyValueStoreARN === kvsArn
+          );
 
-      if (!runtimeMatches || !kvsMatches || !codeMatches) {
+          let codeMatches = false;
+          if (runtimeMatches && kvsMatches) {
+            try {
+              const liveFn = await cf.send(
+                new GetCfFunctionCommand({ Name: fnName, Stage: 'LIVE' })
+              );
+              if (liveFn.FunctionCode) {
+                codeMatches = Buffer.from(liveFn.FunctionCode).toString('utf-8') === fnCodeStr;
+              }
+            } catch {
+              codeMatches = false;
+            }
+          }
+          return { matched: runtimeMatches && kvsMatches && codeMatches, arn: liveArn };
+        } catch (err: any) {
+          if (err.name === 'NoSuchFunctionExists') {
+            return null;
+          }
+          throw err;
+        }
+      };
+
+      const updateAndPublishExisting = async (): Promise<string> => {
+        const devDesc = await cf.send(
+          new DescribeCfFunctionCommand({ Name: fnName, Stage: 'DEVELOPMENT' })
+        );
+        const existingArn = devDesc.FunctionSummary?.FunctionMetadata?.FunctionARN || '';
         const updateRes = await cf.send(
           new UpdateCfFunctionCommand({
             Name: fnName,
-            IfMatch: desc.ETag,
+            IfMatch: devDesc.ETag,
             FunctionConfig: desiredFnConfig,
             FunctionCode: fnCode,
           })
@@ -793,13 +811,24 @@ async function handler(event) {
         const pub = await cf.send(
           new PublishCfFunctionCommand({ Name: fnName, IfMatch: updateRes.ETag })
         );
-        functionArn =
+        return (
           pub.FunctionSummary?.FunctionMetadata?.FunctionARN ||
           updateRes.FunctionSummary?.FunctionMetadata?.FunctionARN ||
-          functionArn;
+          existingArn
+        );
+      };
+
+      const liveCheck = await checkLiveMatches();
+      if (liveCheck?.matched) {
+        return liveCheck.arn;
       }
-    } catch (err: any) {
-      if (err.name === 'NoSuchFunctionExists') {
+
+      if (liveCheck !== null) {
+        return await updateAndPublishExisting();
+      }
+
+      // LIVE does not exist yet: try creating, or converge if DEVELOPMENT/concurrent creation exists
+      try {
         const createRes = await cf.send(
           new CreateCfFunctionCommand({
             Name: fnName,
@@ -810,55 +839,73 @@ async function handler(event) {
         const pub = await cf.send(
           new PublishCfFunctionCommand({ Name: fnName, IfMatch: createRes.ETag })
         );
-        functionArn =
+        return (
           pub.FunctionSummary?.FunctionMetadata?.FunctionARN ||
           createRes.FunctionSummary?.FunctionMetadata?.FunctionARN ||
-          '';
-      } else {
+          ''
+        );
+      } catch (err: any) {
+        if (err.name === 'FunctionAlreadyExists') {
+          const racedLive = await checkLiveMatches();
+          if (racedLive?.matched) {
+            return racedLive.arn;
+          }
+          return await updateAndPublishExisting();
+        }
         throw err;
       }
-    }
+    };
+
+    const functionArn = await ensureLiveRouterFunction();
 
     // 3. Attach router function to DefaultCacheBehavior viewer-request only if not already attached
     if (functionArn) {
-      const { DistributionConfig, ETag } = await cf.send(
-        new GetDistributionConfigCommand({ Id: distId })
-      );
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const { DistributionConfig, ETag } = await cf.send(
+          new GetDistributionConfigCommand({ Id: distId })
+        );
 
-      if (!DistributionConfig) {
-        throw new Error(`Failed to retrieve configuration for CloudFront distribution ${distId}`);
-      }
+        if (!DistributionConfig) {
+          throw new Error(`Failed to retrieve configuration for CloudFront distribution ${distId}`);
+        }
 
-      if (DistributionConfig.DefaultCacheBehavior) {
+        if (!DistributionConfig.DefaultCacheBehavior) {
+          break;
+        }
+
         const currentAssoc =
           DistributionConfig.DefaultCacheBehavior.FunctionAssociations?.Items || [];
         const hasLwfAssoc = currentAssoc.some(
           (a) => a.EventType === 'viewer-request' && a.FunctionARN?.includes(fnName)
         );
 
-        if (!hasLwfAssoc) {
-          const conflictingAssoc = currentAssoc.find((a) => a.EventType === 'viewer-request');
-          if (conflictingAssoc) {
-            throw new Error(
-              `CloudFront distribution '${distId}' already has a viewer-request function (${conflictingAssoc.FunctionARN}) attached to DefaultCacheBehavior. Integrate KVS lookup into that function and configure CloudFront.SubdomainRouting.KeyValueStoreArn to manage routes without modifying the distribution.`
-            );
-          }
+        if (hasLwfAssoc) {
+          break;
+        }
 
-          ui.info(
-            `Attaching CloudFront router function '${ui.colors.bold(fnName)}' to distribution ${ui.colors.bold(distId)}...`
+        const conflictingAssoc = currentAssoc.find((a) => a.EventType === 'viewer-request');
+        if (conflictingAssoc) {
+          throw new Error(
+            `CloudFront distribution '${distId}' already has a viewer-request function (${conflictingAssoc.FunctionARN}) attached to DefaultCacheBehavior. Integrate KVS lookup into that function and configure CloudFront.SubdomainRouting.KeyValueStoreArn to manage routes without modifying the distribution.`
           );
-          const nextAssoc = [
-            ...currentAssoc,
-            {
-              EventType: 'viewer-request' as const,
-              FunctionARN: functionArn,
-            },
-          ];
-          DistributionConfig.DefaultCacheBehavior.FunctionAssociations = {
-            Quantity: nextAssoc.length,
-            Items: nextAssoc,
-          };
+        }
 
+        ui.info(
+          `Attaching CloudFront router function '${ui.colors.bold(fnName)}' to distribution ${ui.colors.bold(distId)}...`
+        );
+        const nextAssoc = [
+          ...currentAssoc,
+          {
+            EventType: 'viewer-request' as const,
+            FunctionARN: functionArn,
+          },
+        ];
+        DistributionConfig.DefaultCacheBehavior.FunctionAssociations = {
+          Quantity: nextAssoc.length,
+          Items: nextAssoc,
+        };
+
+        try {
           await cf.send(
             new UpdateDistributionCommand({
               Id: distId,
@@ -866,6 +913,15 @@ async function handler(event) {
               IfMatch: ETag,
             })
           );
+          break;
+        } catch (err: any) {
+          if (
+            (err.name === 'PreconditionFailed' || err.name === 'InvalidIfMatchVersion') &&
+            attempt < 2
+          ) {
+            continue;
+          }
+          throw err;
         }
       }
     }
@@ -1106,7 +1162,8 @@ async function handler(event) {
           try {
             await this.syncCloudFrontSubdomainRouting(distArn, firstEndpoint);
           } catch (err: any) {
-            ui.warn(`CloudFront subdomain routing notice: ${err.message}`);
+            ui.error(`CloudFront subdomain routing failed (${distArn}): ${err.message}`);
+            throw err;
           }
         }
         ui.step(5, 5, 'Finalizing deployment');
