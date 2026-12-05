@@ -31,7 +31,6 @@ import {
   NoSuchEntityException,
 } from '@aws-sdk/client-iam';
 import {
-  createCloudFrontClients,
   ensureCloudFrontOac as ensureOac,
   syncCloudFrontOac as syncOac,
   syncCloudFrontSubdomainRouting as syncSubdomainRouting,
@@ -42,8 +41,6 @@ import type { DeployResult, DeploymentState, LwfConfig, PackageResult } from './
 import { createPackage } from './packager.js';
 
 export class Deployer {
-  private readonly cfClients = createCloudFrontClients();
-
   constructor(public config: LwfConfig) {}
 
   /**
@@ -514,17 +511,14 @@ export class Deployer {
         const keyValueStoreArn = this.config.cloudfront.subdomainRouting.keyValueStoreArn;
         for (const distArn of this.config.cloudfront.distributionArns) {
           try {
-            await syncSubdomainRouting(
-              {
-                distArn,
-                endpointUrl: firstEndpoint,
-                subdomain,
-                oac: this.config.cloudfront.oac,
-                timeout: this.config.timeout,
-                keyValueStoreArn,
-              },
-              { clients: this.cfClients },
-            );
+            await syncSubdomainRouting({
+              distArn,
+              endpointUrl: firstEndpoint,
+              subdomain,
+              oac: this.config.cloudfront.oac,
+              timeout: this.config.timeout,
+              keyValueStoreArn,
+            });
           } catch (err: any) {
             ui.error(`CloudFront subdomain routing failed (${distArn}): ${err.message}`);
             throw err;
@@ -534,19 +528,15 @@ export class Deployer {
       } else if (this.config.cloudfront.oac) {
         ui.step(4, 5, 'Synchronizing CloudFront Origin Access Control (OAC)');
         try {
-          const cfClient = this.cfClients.getCloudFrontClient();
-          const sharedOacId = await ensureOac(cfClient);
+          const sharedOacId = await ensureOac();
           for (const distArn of this.config.cloudfront.distributionArns) {
             try {
-              await syncOac(
-                {
-                  distArn,
-                  functionName: this.config.name,
-                  endpointUrls: endpointList,
-                  resolvedOacId: sharedOacId,
-                },
-                cfClient,
-              );
+              await syncOac({
+                distArn,
+                functionName: this.config.name,
+                endpointUrls: endpointList,
+                resolvedOacId: sharedOacId,
+              });
             } catch (err: any) {
               ui.warn(`CloudFront OAC notice: ${err.message}`);
             }
@@ -743,14 +733,11 @@ export class Deployer {
       const subdomain = this.config.cloudfront.subdomainRouting.subdomain || 'preview';
       const keyValueStoreArn = this.config.cloudfront.subdomainRouting.keyValueStoreArn;
       for (const distArn of this.config.cloudfront.distributionArns) {
-        await cleanupSubdomainRouting(
-          {
-            distArn,
-            subdomain,
-            keyValueStoreArn,
-          },
-          { clients: this.cfClients },
-        );
+        await cleanupSubdomainRouting({
+          distArn,
+          subdomain,
+          keyValueStoreArn,
+        });
       }
     }
 
