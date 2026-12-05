@@ -7,8 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import * as ui from './ui.js';
-import { LwfConfig, PackageResult } from './types.js';
+import type { LwfConfig, PackageResult } from './types.js';
 
 export class PackagingError extends Error {
   constructor(message: string) {
@@ -24,7 +23,7 @@ const CRC_TABLE = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
   let c = i;
   for (let k = 0; k < 8; k++) {
-    c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
   }
   CRC_TABLE[i] = c;
 }
@@ -63,16 +62,16 @@ function buildZipBuffer(entries: ZipEntry[]): Buffer {
     // 1. Local File Header (30 bytes + name length)
     const lh = Buffer.alloc(30);
     lh.writeUInt32LE(0x04034b50, 0); // Local file header signature
-    lh.writeUInt16LE(20, 4);         // Version needed to extract (2.0)
-    lh.writeUInt16LE(0x0800, 6);     // Flags (bit 11: UTF-8 filename)
-    lh.writeUInt16LE(8, 8);          // Compression method: 8 (deflate)
-    lh.writeUInt16LE(0, 10);         // Last mod file time (00:00:00)
-    lh.writeUInt16LE(0x21, 12);      // Last mod file date (1980-01-01)
-    lh.writeUInt32LE(crc, 14);       // CRC-32
+    lh.writeUInt16LE(20, 4); // Version needed to extract (2.0)
+    lh.writeUInt16LE(0x0800, 6); // Flags (bit 11: UTF-8 filename)
+    lh.writeUInt16LE(8, 8); // Compression method: 8 (deflate)
+    lh.writeUInt16LE(0, 10); // Last mod file time (00:00:00)
+    lh.writeUInt16LE(0x21, 12); // Last mod file date (1980-01-01)
+    lh.writeUInt32LE(crc, 14); // CRC-32
     lh.writeUInt32LE(compressed.length, 18); // Compressed size
-    lh.writeUInt32LE(dataBuf.length, 22);    // Uncompressed size
-    lh.writeUInt16LE(nameBuf.length, 26);    // File name length
-    lh.writeUInt16LE(0, 28);                 // Extra field length
+    lh.writeUInt32LE(dataBuf.length, 22); // Uncompressed size
+    lh.writeUInt16LE(nameBuf.length, 26); // File name length
+    lh.writeUInt16LE(0, 28); // Extra field length
 
     parts.push(lh, nameBuf, compressed);
 
@@ -80,22 +79,22 @@ function buildZipBuffer(entries: ZipEntry[]): Buffer {
     const cdh = Buffer.alloc(46);
     cdh.writeUInt32LE(0x02014b50, 0); // Central file header signature
     cdh.writeUInt16LE((3 << 8) | 20, 4); // Version made by: Unix (3) + 2.0 (20)
-    cdh.writeUInt16LE(20, 6);         // Version needed to extract (2.0)
-    cdh.writeUInt16LE(0x0800, 8);     // Flags (UTF-8 filename)
-    cdh.writeUInt16LE(8, 10);         // Compression method: 8 (deflate)
-    cdh.writeUInt16LE(0, 12);         // Last mod file time
-    cdh.writeUInt16LE(0x21, 14);      // Last mod file date
-    cdh.writeUInt32LE(crc, 16);       // CRC-32
+    cdh.writeUInt16LE(20, 6); // Version needed to extract (2.0)
+    cdh.writeUInt16LE(0x0800, 8); // Flags (UTF-8 filename)
+    cdh.writeUInt16LE(8, 10); // Compression method: 8 (deflate)
+    cdh.writeUInt16LE(0, 12); // Last mod file time
+    cdh.writeUInt16LE(0x21, 14); // Last mod file date
+    cdh.writeUInt32LE(crc, 16); // CRC-32
     cdh.writeUInt32LE(compressed.length, 20); // Compressed size
-    cdh.writeUInt32LE(dataBuf.length, 24);    // Uncompressed size
-    cdh.writeUInt16LE(nameBuf.length, 28);    // File name length
-    cdh.writeUInt16LE(0, 30);                 // Extra field length
-    cdh.writeUInt16LE(0, 32);                 // File comment length
-    cdh.writeUInt16LE(0, 34);                 // Disk number start
-    cdh.writeUInt16LE(0, 36);                 // Internal file attributes
+    cdh.writeUInt32LE(dataBuf.length, 24); // Uncompressed size
+    cdh.writeUInt16LE(nameBuf.length, 28); // File name length
+    cdh.writeUInt16LE(0, 30); // Extra field length
+    cdh.writeUInt16LE(0, 32); // File comment length
+    cdh.writeUInt16LE(0, 34); // Disk number start
+    cdh.writeUInt16LE(0, 36); // Internal file attributes
     const unixMode = entry.isExecutable ? 0o100755 : 0o100644;
-    cdh.writeUInt32LE(((unixMode << 16) >>> 0), 38); // External file attributes (Unix file permissions)
-    cdh.writeUInt32LE(offset, 42);            // Relative offset of local header
+    cdh.writeUInt32LE((unixMode << 16) >>> 0, 38); // External file attributes (Unix file permissions)
+    cdh.writeUInt32LE(offset, 42); // Relative offset of local header
 
     cdParts.push(cdh, nameBuf);
 
@@ -109,13 +108,13 @@ function buildZipBuffer(entries: ZipEntry[]): Buffer {
   // 3. End of Central Directory Record (22 bytes)
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0); // EOCD signature
-  eocd.writeUInt16LE(0, 4);          // Disk number
-  eocd.writeUInt16LE(0, 6);          // Start disk
+  eocd.writeUInt16LE(0, 4); // Disk number
+  eocd.writeUInt16LE(0, 6); // Start disk
   eocd.writeUInt16LE(entries.length, 8); // Entries on disk
   eocd.writeUInt16LE(entries.length, 10); // Total entries
-  eocd.writeUInt32LE(cdSize, 12);    // Central directory size
-  eocd.writeUInt32LE(cdOffset, 16);  // Central directory offset
-  eocd.writeUInt16LE(0, 20);         // Comment length
+  eocd.writeUInt32LE(cdSize, 12); // Central directory size
+  eocd.writeUInt32LE(cdOffset, 16); // Central directory offset
+  eocd.writeUInt16LE(0, 20); // Comment length
 
   return Buffer.concat([...parts, ...cdParts, eocd]);
 }
@@ -175,7 +174,7 @@ function collectEntryFiles(
   srcPath: string,
   destPrefix: string,
   excludes: string[],
-  results: Map<string, { fullPath: string; relPath: string }>
+  results: Map<string, { fullPath: string; relPath: string }>,
 ): void {
   const stat = fs.statSync(srcPath);
 
@@ -225,10 +224,7 @@ function collectEntryFiles(
 /**
  * Package code directory into a zip archive and compute sha256 checksum.
  */
-export async function createPackage(
-  config: LwfConfig,
-  outputZip?: string
-): Promise<PackageResult> {
+export async function createPackage(config: LwfConfig, outputZip?: string): Promise<PackageResult> {
   const buildDir = path.join(config.rootDir, '.lwf');
   if (!fs.existsSync(buildDir)) {
     fs.mkdirSync(buildDir, { recursive: true });
@@ -244,12 +240,14 @@ export async function createPackage(
 
   if (collectedMap.size === 0) {
     throw new PackagingError(
-      `No files found to package in '${config.codeDir}' after applying exclude filters.`
+      `No files found to package in '${config.codeDir}' after applying exclude filters.`,
     );
   }
 
   // Sort files deterministically
-  const files = Array.from(collectedMap.values()).sort((a, b) => a.relPath.localeCompare(b.relPath));
+  const files = Array.from(collectedMap.values()).sort((a, b) =>
+    a.relPath.localeCompare(b.relPath),
+  );
 
   const zipEntries: ZipEntry[] = files.map(({ fullPath, relPath }) => {
     const stat = fs.statSync(fullPath);
@@ -280,7 +278,7 @@ export async function createPackage(
   fs.writeFileSync(
     path.join(buildDir, 'latest.meta'),
     `sha256=${sha256}\nsize=${sizeBytes}\nfiles=${files.length}\n`,
-    'utf-8'
+    'utf-8',
   );
 
   return {

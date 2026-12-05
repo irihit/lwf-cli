@@ -47,7 +47,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -76,7 +76,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -113,7 +113,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -153,7 +153,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -161,7 +161,7 @@ export default {
       assert.equal(config.cloudfront?.subdomainRouting?.subdomain, '99');
       assert.equal(
         config.cloudfront?.subdomainRouting?.previewUrl,
-        'https://99.preview.example.com'
+        'https://99.preview.example.com',
       );
 
       const deployer = new Deployer(config);
@@ -190,7 +190,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -224,7 +224,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -264,7 +264,8 @@ export default {
             ETag: 'FN-ETAG-1',
             FunctionSummary: {
               FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
+                FunctionARN:
+                  'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
               },
             },
           };
@@ -274,7 +275,8 @@ export default {
             ETag: 'FN-ETAG-2',
             FunctionSummary: {
               FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
+                FunctionARN:
+                  'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
               },
             },
           };
@@ -292,24 +294,27 @@ export default {
       const deployer = new Deployer(config);
       await deployer.syncCloudFrontSubdomainRouting(
         'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-        'https://abc123.lambda-url.ap-northeast-1.on.aws/'
+        'https://abc123.lambda-url.ap-northeast-1.on.aws/',
       );
 
       const createOacCmd = sentCommands.find(
-        (c) => c instanceof CreateOriginAccessControlCommand
+        (c) => c instanceof CreateOriginAccessControlCommand,
       ) as CreateOriginAccessControlCommand | undefined;
       assert.ok(createOacCmd, 'Expected CreateOriginAccessControlCommand to be called');
       assert.equal(createOacCmd.input.OriginAccessControlConfig?.Name, 'lwf-lambda-oac');
-      assert.equal(createOacCmd.input.OriginAccessControlConfig?.OriginAccessControlOriginType, 'lambda');
+      assert.equal(
+        createOacCmd.input.OriginAccessControlConfig?.OriginAccessControlOriginType,
+        'lambda',
+      );
       assert.equal(createOacCmd.input.OriginAccessControlConfig?.SigningBehavior, 'always');
       assert.equal(createOacCmd.input.OriginAccessControlConfig?.SigningProtocol, 'sigv4');
 
-      const updateDistCmd = sentCommands.find(
-        (c) => c instanceof UpdateDistributionCommand
-      ) as UpdateDistributionCommand | undefined;
+      const updateDistCmd = sentCommands.find((c) => c instanceof UpdateDistributionCommand) as
+        | UpdateDistributionCommand
+        | undefined;
       assert.ok(updateDistCmd, 'Expected UpdateDistributionCommand to be called');
       const origin = updateDistCmd.input.DistributionConfig?.Origins?.Items?.find(
-        (o) => o.Id === 'lwf-origin-oac-preview-app-42'
+        (o) => o.Id === 'lwf-origin-oac-preview-app-42',
       );
       assert.ok(origin, 'Expected origin to be added to distribution');
       assert.equal(origin.OriginAccessControlId, 'EOACCREATED123');
@@ -338,7 +343,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -396,7 +401,8 @@ export default {
             ETag: 'FN-ETAG-1',
             FunctionSummary: {
               FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
+                FunctionARN:
+                  'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
               },
             },
           };
@@ -406,7 +412,8 @@ export default {
             ETag: 'FN-ETAG-2',
             FunctionSummary: {
               FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
+                FunctionARN:
+                  'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
               },
             },
           };
@@ -421,21 +428,21 @@ export default {
       const deployer = new Deployer(config);
       await deployer.syncCloudFrontSubdomainRouting(
         'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-        'https://xyz789.lambda-url.ap-northeast-1.on.aws/'
+        'https://xyz789.lambda-url.ap-northeast-1.on.aws/',
       );
 
       assert.equal(
         sentCommands.some((c) => c instanceof CreateOriginAccessControlCommand),
         false,
-        'Should reuse existing OAC without calling CreateOriginAccessControlCommand'
+        'Should reuse existing OAC without calling CreateOriginAccessControlCommand',
       );
 
-      const updateDistCmd = sentCommands.find(
-        (c) => c instanceof UpdateDistributionCommand
-      ) as UpdateDistributionCommand | undefined;
+      const updateDistCmd = sentCommands.find((c) => c instanceof UpdateDistributionCommand) as
+        | UpdateDistributionCommand
+        | undefined;
       assert.ok(updateDistCmd);
       const origin = updateDistCmd.input.DistributionConfig?.Origins?.Items?.find(
-        (o) => o.Id === 'lwf-origin-oac-reuse-app-7'
+        (o) => o.Id === 'lwf-origin-oac-reuse-app-7',
       );
       assert.equal(origin?.OriginAccessControlId, 'EOACEXISTING999');
     } finally {
@@ -464,7 +471,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -487,7 +494,8 @@ export default {
             ETag: 'FN-ETAG-1',
             FunctionSummary: {
               FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
+                FunctionARN:
+                  'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
               },
             },
           };
@@ -497,7 +505,8 @@ export default {
             ETag: 'FN-ETAG-2',
             FunctionSummary: {
               FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
+                FunctionARN:
+                  'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
               },
             },
           };
@@ -512,23 +521,23 @@ export default {
       const deployer = new Deployer(config);
       await deployer.syncCloudFrontSubdomainRouting(
         'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-        'https://public.lambda-url.ap-northeast-1.on.aws/'
+        'https://public.lambda-url.ap-northeast-1.on.aws/',
       );
 
       assert.equal(
         sentCommands.some((c) => c instanceof ListOriginAccessControlsCommand),
-        false
+        false,
       );
       assert.equal(
         sentCommands.some((c) => c instanceof CreateOriginAccessControlCommand),
-        false
+        false,
       );
-      const updateDistCmd = sentCommands.find(
-        (c) => c instanceof UpdateDistributionCommand
-      ) as UpdateDistributionCommand | undefined;
+      const updateDistCmd = sentCommands.find((c) => c instanceof UpdateDistributionCommand) as
+        | UpdateDistributionCommand
+        | undefined;
       assert.ok(updateDistCmd);
       const origin = updateDistCmd.input.DistributionConfig?.Origins?.Items?.find(
-        (o) => o.Id === 'lwf-origin-no-oac-app-3'
+        (o) => o.Id === 'lwf-origin-no-oac-app-3',
       );
       assert.equal(origin?.OriginAccessControlId, '');
     } finally {
@@ -553,7 +562,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -623,18 +632,21 @@ export default {
       const deployer = new Deployer(config);
       await deployer.apply(false);
 
-      const createOacCmd = cfCommands.find(
-        (c) => c instanceof CreateOriginAccessControlCommand
-      ) as CreateOriginAccessControlCommand | undefined;
+      const createOacCmd = cfCommands.find((c) => c instanceof CreateOriginAccessControlCommand) as
+        | CreateOriginAccessControlCommand
+        | undefined;
       assert.ok(createOacCmd, 'Expected OAC to be created when CloudFront OAC is enabled');
 
-      const updateDistCmd = cfCommands.find(
-        (c) => c instanceof UpdateDistributionCommand
-      ) as UpdateDistributionCommand | undefined;
-      assert.ok(updateDistCmd, 'Expected distribution origin to be updated with OriginAccessControlId');
+      const updateDistCmd = cfCommands.find((c) => c instanceof UpdateDistributionCommand) as
+        | UpdateDistributionCommand
+        | undefined;
+      assert.ok(
+        updateDistCmd,
+        'Expected distribution origin to be updated with OriginAccessControlId',
+      );
       assert.equal(
         updateDistCmd.input.DistributionConfig?.Origins?.Items?.[0]?.OriginAccessControlId,
-        'EOACNOSUB456'
+        'EOACNOSUB456',
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -659,7 +671,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -688,17 +700,17 @@ export default {
       await deployer.deployToRegion(
         'ap-northeast-1',
         'arn:aws:iam::123456789012:role/test-role',
-        Buffer.from('zip')
+        Buffer.from('zip'),
       );
 
-      const urlCmd = lambdaCommands.find(
-        (c) => c instanceof CreateFunctionUrlConfigCommand
-      ) as CreateFunctionUrlConfigCommand | undefined;
+      const urlCmd = lambdaCommands.find((c) => c instanceof CreateFunctionUrlConfigCommand) as
+        | CreateFunctionUrlConfigCommand
+        | undefined;
       assert.equal(urlCmd?.input.AuthType, 'NONE');
 
-      const permCmd = lambdaCommands.find(
-        (c) => c instanceof AddPermissionCommand
-      ) as AddPermissionCommand | undefined;
+      const permCmd = lambdaCommands.find((c) => c instanceof AddPermissionCommand) as
+        | AddPermissionCommand
+        | undefined;
       assert.ok(permCmd, 'Expected AddPermissionCommand to be called');
       assert.equal(permCmd.input.Principal, '*');
       assert.equal(permCmd.input.FunctionUrlAuthType, 'NONE');
@@ -714,7 +726,7 @@ export default {
       fs.writeFileSync(
         cfgPath,
         `export default { lambda: { FunctionName: 'race-app' } };`,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -766,7 +778,7 @@ export default {
       fs.writeFileSync(
         cfgPath,
         `export default { lambda: { FunctionName: 'conflict-app' } };`,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -793,10 +805,7 @@ export default {
 
       const config = await loadConfig(cfgPath);
       const deployer = new Deployer(config);
-      await assert.rejects(
-        async () => await deployer.ensureCloudFrontOac(),
-        /instead of 'lambda'/
-      );
+      await assert.rejects(async () => await deployer.ensureCloudFrontOac(), /instead of 'lambda'/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -816,7 +825,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
@@ -848,13 +857,13 @@ export default {
       await deployer.syncCloudFrontOac(
         'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
         ['https://fn999.lambda-url.ap-northeast-1.on.aws/'],
-        'EOACDEFAULT222'
+        'EOACDEFAULT222',
       );
 
       assert.equal(
         cfCommands.some((c) => c instanceof UpdateDistributionCommand),
         false,
-        'Should not overwrite existing OriginAccessControlId'
+        'Should not overwrite existing OriginAccessControlId',
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { createCli, VERSION } from './cli.js';
+import { createCli } from './cli.js';
 
 describe('cli', () => {
   test('prints help and version', async () => {
@@ -31,13 +31,9 @@ describe('cli', () => {
       fs.writeFileSync(
         path.join(tmpDir, 'lwf.config.ts'),
         `export default { lambda: { FunctionName: 'test-cli-app' } };\n`,
-        'utf-8'
+        'utf-8',
       );
-      fs.writeFileSync(
-        path.join(tmpDir, 'index.js'),
-        `console.log('hello');\n`,
-        'utf-8'
-      );
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), `console.log('hello');\n`, 'utf-8');
 
       const cliPlan = createCli();
       await cliPlan.parseAsync(['node', 'lwf', 'plan']);

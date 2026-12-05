@@ -42,8 +42,13 @@
     "!dist/**/*.test.*"
   ],
   "scripts": {
-    "build": "tsc && chmod +x dist/bin/lwf.js",
+    "build": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\" && tsc && chmod +x dist/bin/lwf.js",
     "watch": "tsc --watch",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run lint && npm run format:check && npm run typecheck",
     "prepublishOnly": "npm run test:src",
     "test": "node --test 'dist/**/*.test.js'",
     "test:src": "npm run build && npm test"
@@ -54,6 +59,7 @@
     "@aws-sdk/client-lambda": "^3.1152.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@types/node": "^24.0.0",
     "typescript": "^5.8.0"
   },

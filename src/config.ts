@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import {
+import type {
   LwfConfig,
   LwfRawConfig,
   LwfConfigExport,
@@ -25,13 +25,7 @@ export class ConfigError extends Error {
   }
 }
 
-export const DEFAULT_EXCLUDES = [
-  '.git',
-  '.env*',
-  '.lwf',
-  'lwf.config.*',
-  'node_modules/.cache',
-];
+export const DEFAULT_EXCLUDES = ['.git', '.env*', '.lwf', 'lwf.config.*', 'node_modules/.cache'];
 
 export const CONFIG_CANDIDATES = [
   'lwf.config.ts',
@@ -66,7 +60,7 @@ function getLwfEntryUrl(): string {
  * Find and dynamically load configuration file (.ts, .js, .mjs, or .json).
  */
 export async function loadRawConfig(
-  filePath?: string
+  filePath?: string,
 ): Promise<{ raw: LwfRawConfig; resolvedPath: string }> {
   let foundPath: string | null = null;
 
@@ -96,7 +90,7 @@ export async function loadRawConfig(
 
   if (foundPath.endsWith('.yaml') || foundPath.endsWith('.yml')) {
     throw new ConfigError(
-      `YAML configuration files are no longer supported (${path.basename(foundPath)}). Please migrate to 'lwf.config.ts'.`
+      `YAML configuration files are no longer supported (${path.basename(foundPath)}). Please migrate to 'lwf.config.ts'.`,
     );
   }
 
@@ -139,7 +133,7 @@ export async function loadRawConfig(
       try {
         const base64 = Buffer.from(transformed).toString('base64');
         mod = await import(`data:text/javascript;base64,${base64}`);
-      } catch (innerErr) {
+      } catch {
         throw err;
       }
     }
@@ -154,7 +148,9 @@ export async function loadRawConfig(
     return { raw: (raw || {}) as LwfRawConfig, resolvedPath: foundPath };
   } catch (err: any) {
     if (err instanceof ConfigError) throw err;
-    throw new ConfigError(`Failed to load configuration file '${foundPath}': ${err.message || err}`);
+    throw new ConfigError(
+      `Failed to load configuration file '${foundPath}': ${err.message || err}`,
+    );
   }
 }
 
@@ -169,7 +165,10 @@ export function interpolate(str: string, vars: Record<string, string>): string {
 /**
  * Validate and produce fully-resolved LwfConfig.
  */
-export async function loadConfig(filePath?: string, overrides?: ConfigOverrides): Promise<LwfConfig> {
+export async function loadConfig(
+  filePath?: string,
+  overrides?: ConfigOverrides,
+): Promise<LwfConfig> {
   const { raw, resolvedPath } = await loadRawConfig(filePath);
   const rootDir = path.dirname(resolvedPath);
 
@@ -192,7 +191,10 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
 
   // 1. AWS Lambda Function Configuration (wrapping CreateFunctionCommandInput)
   const rawLambda = raw.Lambda || raw.lambda || {};
-  const defaultName = path.basename(rootDir).toLowerCase().replace(/[^a-z0-9-_]/g, '-');
+  const defaultName = path
+    .basename(rootDir)
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]/g, '-');
   const rawName = rawLambda.FunctionName || raw.Name || raw.name || defaultName;
   let name = interpolate(String(rawName), vars);
 
@@ -203,7 +205,7 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
 
   if (!/^[a-zA-Z0-9-_]+$/.test(name)) {
     throw new ConfigError(
-      `Function name '${name}' is invalid. Use alphanumeric characters, hyphens, and underscores.`
+      `Function name '${name}' is invalid. Use alphanumeric characters, hyphens, and underscores.`,
     );
   }
 
@@ -217,10 +219,12 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
   const timeout = Number(rawLambda.Timeout ?? 30);
   const handler = String(rawLambda.Handler || 'index.handler');
 
-  if (isNaN(memory) || memory < 128 || memory > 10240) {
-    throw new ConfigError(`MemorySize must be between 128 and 10240 MB (got ${rawLambda.MemorySize}).`);
+  if (Number.isNaN(memory) || memory < 128 || memory > 10240) {
+    throw new ConfigError(
+      `MemorySize must be between 128 and 10240 MB (got ${rawLambda.MemorySize}).`,
+    );
   }
-  if (isNaN(timeout) || timeout < 1 || timeout > 900) {
+  if (Number.isNaN(timeout) || timeout < 1 || timeout > 900) {
     throw new ConfigError(`Timeout must be between 1 and 900 seconds (got ${rawLambda.Timeout}).`);
   }
 
@@ -294,9 +298,12 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
       dest: cleanDest,
     });
 
-    const label = cleanDest !== '.' && cleanDest !== srcStr
-      ? `${srcStr} -> ${cleanDest}`
-      : (cleanDest === '.' && srcStr !== '.' ? `${srcStr} (-> .)` : srcStr);
+    const label =
+      cleanDest !== '.' && cleanDest !== srcStr
+        ? `${srcStr} -> ${cleanDest}`
+        : cleanDest === '.' && srcStr !== '.'
+          ? `${srcStr} (-> .)`
+          : srcStr;
     codeLabels.push(label);
   }
 
@@ -320,7 +327,7 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
   }
 
   // 6. CloudFront (Optional attachment & Subdomain Routing)
-  let cloudfront: LwfCloudFrontConfig | undefined = undefined;
+  let cloudfront: LwfCloudFrontConfig | undefined;
   const rawCf = raw.CloudFront || raw.cloudfront;
   if (rawCf && typeof rawCf === 'object') {
     let arns: string[] = [];
@@ -352,11 +359,8 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
         return arn;
       });
 
-      let subdomainRouting: LwfSubdomainRoutingConfig | undefined = undefined;
-      const subConfig =
-        rawCf.SubdomainRouting ||
-        rawCf.subdomainRouting ||
-        rawCf.subdomain_routing;
+      let subdomainRouting: LwfSubdomainRoutingConfig | undefined;
+      const subConfig = rawCf.SubdomainRouting || rawCf.subdomainRouting || rawCf.subdomain_routing;
       if (
         subConfig &&
         (subConfig === true ||
@@ -366,12 +370,10 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
           overrides?.subdomain)
       ) {
         const rawDomain =
-          typeof subConfig === 'object'
-            ? subConfig.Domain || subConfig.domain
-            : undefined;
+          typeof subConfig === 'object' ? subConfig.Domain || subConfig.domain : undefined;
         const domain = rawDomain ? interpolate(String(rawDomain), vars) : undefined;
         const resolvedSub = subdomain || 'preview';
-        let previewUrl: string | undefined = undefined;
+        let previewUrl: string | undefined;
         if (domain) {
           const cleanDomain = domain.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
           previewUrl = `https://${resolvedSub}.${cleanDomain}`;
@@ -388,11 +390,7 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
         };
       }
 
-      const oacSetting =
-        rawCf.OAC ??
-        rawCf.OriginAccessControl ??
-        rawCf.Oac ??
-        rawCf.oac;
+      const oacSetting = rawCf.OAC ?? rawCf.OriginAccessControl ?? rawCf.Oac ?? rawCf.oac;
 
       const isOacEnabled = oacSetting !== false; // default true
 
@@ -417,7 +415,15 @@ export async function loadConfig(filePath?: string, overrides?: ConfigOverrides)
 
   const cors = rawUrl.Cors || {};
   const corsOrigins = cors.AllowOrigins || ['*'];
-  const corsMethods = cors.AllowMethods || ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH'];
+  const corsMethods = cors.AllowMethods || [
+    'GET',
+    'POST',
+    'PUT',
+    'DELETE',
+    'OPTIONS',
+    'HEAD',
+    'PATCH',
+  ];
   const corsHeaders = cors.AllowHeaders || ['*'];
 
   const resolvedFunctionUrl: LwfResolvedFunctionUrlConfig = {
