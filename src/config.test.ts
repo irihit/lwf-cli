@@ -18,7 +18,7 @@ describe('config', () => {
       fs.writeFileSync(
         cfgPath,
         `export default { lambda: { FunctionName: 'test-service' } };\n`,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath);
@@ -43,7 +43,7 @@ describe('config', () => {
       fs.writeFileSync(
         cfgPath,
         `export default () => ({ lambda: { FunctionName: 'fn-service', MemorySize: 1024 } });\n`,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath);
@@ -79,7 +79,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath);
@@ -99,7 +99,7 @@ export default {
       fs.writeFileSync(
         cfgPath,
         `export default { lambda: { FunctionName: "invalid name with spaces!" } };\n`,
-        'utf-8'
+        'utf-8',
       );
 
       await assert.rejects(async () => await loadConfig(cfgPath), ConfigError);
@@ -112,11 +112,7 @@ export default {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cfg-'));
     try {
       const cfgPath = path.join(tmpDir, 'lwf.config.ts');
-      fs.writeFileSync(
-        cfgPath,
-        `export default { lambda: { MemorySize: 50 } };\n`,
-        'utf-8'
-      );
+      fs.writeFileSync(cfgPath, `export default { lambda: { MemorySize: 50 } };\n`, 'utf-8');
 
       await assert.rejects(async () => await loadConfig(cfgPath), ConfigError);
     } finally {
@@ -141,7 +137,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath);
@@ -175,7 +171,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath, { subdomain: 'pr-456' });
@@ -193,7 +189,7 @@ export default {
       assert.equal(config.cloudfront?.subdomainRouting?.Domain, 'preview.example.com');
       assert.equal(
         config.cloudfront?.subdomainRouting?.previewUrl,
-        'https://pr-456.preview.example.com'
+        'https://pr-456.preview.example.com',
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -216,7 +212,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath);
@@ -247,7 +243,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath, { subdomain: 'pr-123' });
@@ -257,13 +253,12 @@ export default {
       assert.equal(config.cloudfront?.subdomainRouting?.domain, 'preview.example.com');
       assert.equal(
         config.cloudfront?.subdomainRouting?.previewUrl,
-        'https://pr-123.preview.example.com'
+        'https://pr-123.preview.example.com',
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
-
 
   test('automatically appends -${subdomain} suffix when subdomain is provided', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-sub-suffix-'));
@@ -281,7 +276,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath, { subdomain: '42' });
@@ -323,7 +318,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath, { subdomain: 'pr-999' });
@@ -340,7 +335,7 @@ export default {
       assert.equal(config.CloudFront?.SubdomainRouting?.Domain, 'preview.example.com');
       assert.equal(
         config.CloudFront?.SubdomainRouting?.PreviewUrl,
-        'https://pr-999.preview.example.com'
+        'https://pr-999.preview.example.com',
       );
 
       // Check compatibility aliases
@@ -369,7 +364,7 @@ export default {
           },
           Regions: ['ap-northeast-1'],
         }),
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath);
@@ -387,10 +382,7 @@ export default {
       const cfgPath = path.join(tmpDir, 'lwf.config.json');
       fs.writeFileSync(cfgPath, '{ invalid json', 'utf-8');
 
-      await assert.rejects(
-        async () => await loadConfig(cfgPath),
-        /JSON syntax error/
-      );
+      await assert.rejects(async () => await loadConfig(cfgPath), /JSON syntax error/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -404,7 +396,7 @@ export default {
 
       await assert.rejects(
         async () => await loadConfig(cfgPath),
-        /YAML configuration files are no longer supported/
+        /YAML configuration files are no longer supported/,
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -420,7 +412,7 @@ export default {
       fs.writeFileSync(
         cfgPath,
         `export default { lambda: { FunctionName: 'test-single' }, Code: 'dist' };\n`,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath);
@@ -454,7 +446,7 @@ export default {
             'package.json'
           ]
         };\n`,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath);
@@ -477,13 +469,10 @@ export default {
       fs.writeFileSync(
         cfgPath,
         `export default { lambda: { FunctionName: 'test-err' }, Code: 'non-existent-dir' };\n`,
-        'utf-8'
+        'utf-8',
       );
 
-      await assert.rejects(
-        async () => await loadConfig(cfgPath),
-        /Code path 'non-existent-dir'/
-      );
+      await assert.rejects(async () => await loadConfig(cfgPath), /Code path 'non-existent-dir'/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -496,13 +485,10 @@ export default {
       fs.writeFileSync(
         cfgPath,
         `export default { lambda: { FunctionName: 'test-inv' }, Code: [{ invalid: 123 } as any] };\n`,
-        'utf-8'
+        'utf-8',
       );
 
-      await assert.rejects(
-        async () => await loadConfig(cfgPath),
-        /Invalid Code entry/
-      );
+      await assert.rejects(async () => await loadConfig(cfgPath), /Invalid Code entry/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -511,7 +497,8 @@ export default {
   test('parses CloudFront.SubdomainRouting.KeyValueStoreArn in PascalCase and camelCase', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-kvs-arn-'));
     try {
-      const kvsArn = 'arn:aws:cloudfront::123456789012:key-value-store/11111111-2222-3333-4444-555555555555';
+      const kvsArn =
+        'arn:aws:cloudfront::123456789012:key-value-store/11111111-2222-3333-4444-555555555555';
       const cfgPath = path.join(tmpDir, 'lwf.config.ts');
       fs.writeFileSync(
         cfgPath,
@@ -527,7 +514,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath, { subdomain: '42' });
@@ -558,14 +545,22 @@ export default {
               },
             },
           }),
-          'utf-8'
+          'utf-8',
         );
 
         const config = await loadConfig(cfgPath, { subdomain: '7' });
         const expected =
           'arn:aws:cloudfront::123456789012:key-value-store/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-        assert.equal(config.cloudfront?.subdomainRouting?.keyValueStoreArn, expected, `alias=${alias}`);
-        assert.equal(config.CloudFront?.SubdomainRouting?.KeyValueStoreArn, expected, `alias=${alias}`);
+        assert.equal(
+          config.cloudfront?.subdomainRouting?.keyValueStoreArn,
+          expected,
+          `alias=${alias}`,
+        );
+        assert.equal(
+          config.CloudFront?.SubdomainRouting?.KeyValueStoreArn,
+          expected,
+          `alias=${alias}`,
+        );
       }
     } finally {
       if (prevEnv === undefined) {
@@ -594,7 +589,7 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath, { subdomain: '12' });
@@ -625,12 +620,12 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       await assert.rejects(
         async () => await loadConfig(cfgPath, { subdomain: '42' }),
-        /KeyValueStoreArn/
+        /KeyValueStoreArn/,
       );
     } finally {
       if (prevEnv !== undefined) process.env.UNSET_KVS_ARN = prevEnv;
@@ -656,12 +651,12 @@ export default {
   },
 };
 `,
-        'utf-8'
+        'utf-8',
       );
 
       await assert.rejects(
         async () => await loadConfig(cfgPath, { subdomain: '42' }),
-        /KeyValueStoreArn/
+        /KeyValueStoreArn/,
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

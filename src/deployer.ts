@@ -39,7 +39,7 @@ import {
   cleanupCloudFrontSubdomainRouting as cleanupSubdomainRouting,
 } from './cloudfront/index.js';
 import * as ui from './ui.js';
-import { LwfConfig, DeployResult, PackageResult, DeploymentState } from './types.js';
+import type { DeployResult, DeploymentState, LwfConfig, PackageResult } from './types.js';
 import { createPackage } from './packager.js';
 
 export class Deployer {
@@ -109,7 +109,7 @@ export class Deployer {
         RoleName: roleName,
         AssumeRolePolicyDocument: assumeRolePolicy,
         Description: `Execution role for Lambda Web Function ${this.config.name} (managed by lwf)`,
-      })
+      }),
     );
 
     const roleArn = createRes.Role?.Arn;
@@ -122,7 +122,7 @@ export class Deployer {
       new AttachRolePolicyCommand({
         RoleName: roleName,
         PolicyArn: 'arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole',
-      })
+      }),
     );
 
     ui.success(`Created IAM execution role: ${ui.colors.dim(roleArn)}`);
@@ -139,7 +139,7 @@ export class Deployer {
   async deployToRegion(
     region: string,
     roleArn: string,
-    zipBuffer: Buffer
+    zipBuffer: Buffer,
   ): Promise<{ endpointUrl: string; revisionId: string }> {
     const lambda = new LambdaClient({ region });
     let functionExists = false;
@@ -202,7 +202,7 @@ export class Deployer {
           FunctionName: this.config.name,
           ZipFile: zipBuffer,
           Architectures: this.config.lambda.Architectures,
-        })
+        }),
       );
       revisionId = updateCodeRes.RevisionId || 'updated';
 
@@ -234,13 +234,15 @@ export class Deployer {
     let endpointUrl = '';
     const useCloudFrontOac = this.config.cloudfront?.oac ?? false;
     const authType =
-      this.config.functionUrl.AuthType === 'AWS_IAM' || this.config.auth === 'iam' || useCloudFrontOac
+      this.config.functionUrl.AuthType === 'AWS_IAM' ||
+      this.config.auth === 'iam' ||
+      useCloudFrontOac
         ? 'AWS_IAM'
         : 'NONE';
 
     try {
       const urlConfig = await lambda.send(
-        new GetFunctionUrlConfigCommand({ FunctionName: this.config.name })
+        new GetFunctionUrlConfigCommand({ FunctionName: this.config.name }),
       );
       endpointUrl = urlConfig.FunctionUrl || '';
 
@@ -251,7 +253,7 @@ export class Deployer {
           AuthType: authType,
           Cors: this.config.functionUrl.Cors,
           InvokeMode: this.config.functionUrl.InvokeMode,
-        })
+        }),
       );
       endpointUrl = updateUrlRes.FunctionUrl || endpointUrl;
     } catch (err: any) {
@@ -263,7 +265,7 @@ export class Deployer {
             AuthType: authType,
             Cors: this.config.functionUrl.Cors,
             InvokeMode: this.config.functionUrl.InvokeMode,
-          })
+          }),
         );
         endpointUrl = createUrlRes.FunctionUrl || '';
       } else {
@@ -290,11 +292,16 @@ export class Deployer {
               Principal: 'cloudfront.amazonaws.com',
               SourceArn: distArn,
               FunctionUrlAuthType: authType,
-            })
+            }),
           );
-          ui.success(`[${region}] Granted InvokeFunctionUrl to CloudFront: ${ui.colors.dim(distArn)}`);
+          ui.success(
+            `[${region}] Granted InvokeFunctionUrl to CloudFront: ${ui.colors.dim(distArn)}`,
+          );
         } catch (err: any) {
-          if (err instanceof ResourceConflictException || err.name === 'ResourceConflictException') {
+          if (
+            err instanceof ResourceConflictException ||
+            err.name === 'ResourceConflictException'
+          ) {
             // Already permitted, safe to ignore
           } else {
             ui.warn(`[${region}] CloudFront permission notice (${distId}): ${err.message}`);
@@ -310,10 +317,12 @@ export class Deployer {
             Action: 'lambda:InvokeFunctionUrl',
             Principal: '*',
             FunctionUrlAuthType: 'NONE',
-          })
+          }),
         );
       } catch (err: any) {
-        if (!(err instanceof ResourceConflictException || err.name === 'ResourceConflictException')) {
+        if (
+          !(err instanceof ResourceConflictException || err.name === 'ResourceConflictException')
+        ) {
           // Ignore if permission already exists
         }
       }
@@ -342,7 +351,7 @@ export class Deployer {
   async syncCloudFrontOac(
     distArn: string,
     endpointUrls: string[],
-    resolvedOacId?: string
+    resolvedOacId?: string,
   ): Promise<void> {
     await syncOac(
       {
@@ -351,7 +360,7 @@ export class Deployer {
         endpointUrls,
         resolvedOacId,
       },
-      this.cfClients.getCloudFrontClient()
+      this.cfClients.getCloudFrontClient(),
     );
   }
 
@@ -359,10 +368,7 @@ export class Deployer {
    * Sync CloudFront Subdomain Routing using KeyValueStore + cf.updateRequestOrigin().
    * Never mutates DistributionConfig.Origins.
    */
-  async syncCloudFrontSubdomainRouting(
-    distArn: string,
-    endpointUrl: string
-  ): Promise<void> {
+  async syncCloudFrontSubdomainRouting(distArn: string, endpointUrl: string): Promise<void> {
     await syncSubdomainRouting(
       {
         distArn,
@@ -372,7 +378,7 @@ export class Deployer {
         timeout: this.config.timeout,
         keyValueStoreArn: this.config.cloudfront?.subdomainRouting?.keyValueStoreArn,
       },
-      { clients: this.cfClients }
+      { clients: this.cfClients },
     );
   }
 
@@ -387,7 +393,7 @@ export class Deployer {
         subdomain: this.config.cloudfront?.subdomainRouting?.subdomain || 'preview',
         keyValueStoreArn: this.config.cloudfront?.subdomainRouting?.keyValueStoreArn,
       },
-      { clients: this.cfClients }
+      { clients: this.cfClients },
     );
   }
 
@@ -433,7 +439,7 @@ export class Deployer {
         ['Env Variables', String(Object.keys(this.config.env).length)],
         ['Deploy Engine', ui.colors.green('Direct AWS SDK (No CloudFormation)')],
       ],
-      'Function Specifications'
+      'Function Specifications',
     );
 
     ui.step(2, 3, 'Artifact Packaging');
@@ -444,7 +450,7 @@ export class Deployer {
         ['Package Size', packageRes.sizeStr],
         ['SHA256 Hash', `${packageRes.sha256.slice(0, 16)}...`],
       ],
-      'Artifact Metadata'
+      'Artifact Metadata',
     );
 
     ui.step(3, 3, 'Target Regional Endpoints & Routing');
@@ -464,7 +470,7 @@ export class Deployer {
       const kvsTarget =
         this.config.cloudfront.subdomainRouting.keyValueStoreArn || 'auto-managed KeyValueStore';
       ui.info(
-        `Preview Routing: Subdomain ${ui.colors.cyan(routingSub)} routes via ${ui.colors.bold(kvsTarget)} (cf.updateRequestOrigin)`
+        `Preview Routing: Subdomain ${ui.colors.cyan(routingSub)} routes via ${ui.colors.bold(kvsTarget)} (cf.updateRequestOrigin)`,
       );
       if (previewUrl) {
         ui.info(`Expected Preview URL: ${ui.colors.green(previewUrl)}`);
@@ -480,14 +486,14 @@ export class Deployer {
   async apply(dryRun = false): Promise<DeployResult> {
     ui.header(
       'Deploying Lambda Web Function (Direct AWS SDK)',
-      `${this.config.name} -> ${this.config.regions.join(', ')}`
+      `${this.config.name} -> ${this.config.regions.join(', ')}`,
     );
 
     // 1. Package code
     ui.step(1, 4, 'Packaging code artifacts');
     const packageRes = await createPackage(this.config);
     ui.success(
-      `Packaged ${packageRes.fileCount} files (${packageRes.sizeStr}) -> SHA256: ${packageRes.sha256.slice(0, 12)}...`
+      `Packaged ${packageRes.fileCount} files (${packageRes.sizeStr}) -> SHA256: ${packageRes.sha256.slice(0, 12)}...`,
     );
 
     const zipBuffer = fs.readFileSync(packageRes.zipPath);
@@ -619,7 +625,7 @@ export class Deployer {
     endpoints: Record<string, string>,
     globalEndpoint: string | undefined,
     packageRes: PackageResult,
-    revisions: Record<string, string>
+    revisions: Record<string, string>,
   ): void {
     const buildDir = path.join(this.config.rootDir, '.lwf');
     if (!fs.existsSync(buildDir)) {
@@ -641,7 +647,7 @@ export class Deployer {
   private renderSuccessBox(
     endpoints: Record<string, string>,
     globalEndpoint: string | undefined,
-    isDryRun: boolean
+    isDryRun: boolean,
   ): void {
     const title = isDryRun ? 'DRY RUN COMPLETE' : 'DEPLOYMENT SUCCESSFUL';
     const lines = [
@@ -668,10 +674,8 @@ export class Deployer {
       }
       lines.push(
         `  🔒 OAC Auth: ${
-          this.config.cloudfront.oac
-            ? 'Enabled (Direct public access is blocked)'
-            : 'Disabled'
-        }`
+          this.config.cloudfront.oac ? 'Enabled (Direct public access is blocked)' : 'Disabled'
+        }`,
       );
     }
 
@@ -720,7 +724,7 @@ export class Deployer {
         ['Artifact Hash', `${(state.sha256 || '').slice(0, 16)}...`],
         ['Target Regions', (state.regions || this.config.regions).join(', ')],
       ],
-      'Overview'
+      'Overview',
     );
 
     if (state.endpoints && Object.keys(state.endpoints).length > 0) {
@@ -744,7 +748,7 @@ export class Deployer {
 
     if (!confirmed) {
       ui.warn(
-        `Are you sure you want to delete the Web Function '${this.config.name}' across all regions?`
+        `Are you sure you want to delete the Web Function '${this.config.name}' across all regions?`,
       );
       const rl = readline.createInterface({
         input: process.stdin,
@@ -798,7 +802,7 @@ export class Deployer {
           new DetachRolePolicyCommand({
             RoleName: roleName,
             PolicyArn: 'arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole',
-          })
+          }),
         );
         await iam.send(new DeleteRoleCommand({ RoleName: roleName }));
         ui.success(`IAM execution role '${roleName}' deleted.`);

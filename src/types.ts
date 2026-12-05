@@ -17,7 +17,9 @@ export type LwfLambdaFunctionInput = Omit<
   Role?: string;
 };
 
-export type LwfFunctionUrlInput = Partial<Omit<CreateFunctionUrlConfigCommandInput, 'FunctionName'>>;
+export type LwfFunctionUrlInput = Partial<
+  Omit<CreateFunctionUrlConfigCommandInput, 'FunctionName'>
+>;
 
 export interface LwfSubdomainRoutingInput {
   Domain?: string; // Base domain, e.g. "preview.example.com"

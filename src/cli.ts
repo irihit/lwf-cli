@@ -10,7 +10,7 @@ import * as ui from './ui.js';
 import { loadConfig, ConfigError } from './config.js';
 import { Deployer } from './deployer.js';
 import { PackagingError } from './packager.js';
-import { LwfConfig } from './types.js';
+import type { LwfConfig } from './types.js';
 
 export const VERSION = '0.1.0';
 
@@ -33,8 +33,19 @@ interface CommandDef {
  * Common configuration options shared across deployment commands.
  */
 const COMMON_ROUTING_OPTIONS: Record<string, CommandOption> = {
-  config: { type: 'string', short: 'c', argName: 'path', description: 'Path to configuration file', default: 'lwf.config.ts' },
-  subdomain: { type: 'string', short: 's', argName: 'sub', description: 'Subdomain identifier for routing' },
+  config: {
+    type: 'string',
+    short: 'c',
+    argName: 'path',
+    description: 'Path to configuration file',
+    default: 'lwf.config.ts',
+  },
+  subdomain: {
+    type: 'string',
+    short: 's',
+    argName: 'sub',
+    description: 'Subdomain identifier for routing',
+  },
 };
 
 async function resolveConfig(values: Record<string, any>): Promise<LwfConfig> {
@@ -48,7 +59,10 @@ const COMMANDS: Record<string, CommandDef> = {
     description: 'Deploy or update the Lambda Web Function according to configuration',
     options: {
       ...COMMON_ROUTING_OPTIONS,
-      'dry-run': { type: 'boolean', description: 'Preview deployment changes without modifying AWS resources' },
+      'dry-run': {
+        type: 'boolean',
+        description: 'Preview deployment changes without modifying AWS resources',
+      },
       yes: { type: 'boolean', short: 'y', description: 'Automatic yes to prompts' },
     },
     run: async (values) => {
@@ -93,9 +107,26 @@ const COMMANDS: Record<string, CommandDef> = {
   dev: {
     description: 'Run local development server simulating AWS_LAMBDA_HTTP_ENDPOINT',
     options: {
-      port: { type: 'string', short: 'p', argName: 'port', description: 'Local port', default: '3000' },
-      host: { type: 'string', short: 'H', argName: 'host', description: 'Local host', default: '127.0.0.1' },
-      watch: { type: 'boolean', short: 'w', description: 'Enable auto-reload watch mode', default: true },
+      port: {
+        type: 'string',
+        short: 'p',
+        argName: 'port',
+        description: 'Local port',
+        default: '3000',
+      },
+      host: {
+        type: 'string',
+        short: 'H',
+        argName: 'host',
+        description: 'Local host',
+        default: '127.0.0.1',
+      },
+      watch: {
+        type: 'boolean',
+        short: 'w',
+        description: 'Enable auto-reload watch mode',
+        default: true,
+      },
     },
     run: (values) => {
       const port = parseInt(String(values.port || '3000'), 10) || 3000;
@@ -103,7 +134,9 @@ const COMMANDS: Record<string, CommandDef> = {
       const endpoint = `${host}:${port}`;
 
       ui.header('Local Development Mode', `Simulating Lambda Web Functions at http://${endpoint}`);
-      ui.info(`Injecting environment variable: ${ui.colors.bold(`AWS_LAMBDA_HTTP_ENDPOINT=${endpoint}`)}`);
+      ui.info(
+        `Injecting environment variable: ${ui.colors.bold(`AWS_LAMBDA_HTTP_ENDPOINT=${endpoint}`)}`,
+      );
 
       const env = { ...process.env, AWS_LAMBDA_HTTP_ENDPOINT: endpoint };
       const cwd = process.cwd();

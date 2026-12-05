@@ -33,7 +33,10 @@ import {
 describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
   test('getKvsName and getSubdomainRouterFunctionName derive normalized names from distribution ID', () => {
     assert.equal(getKvsName('E1PDK09ESKHJWT'), 'lwf-routes-e1pdk09eskhj');
-    assert.equal(getSubdomainRouterFunctionName('E1PDK09ESKHJWT'), 'lwf-subdomain-router-e1pdk09eskhj');
+    assert.equal(
+      getSubdomainRouterFunctionName('E1PDK09ESKHJWT'),
+      'lwf-subdomain-router-e1pdk09eskhj',
+    );
   });
 
   test('buildSubdomainRouterFunctionCode routes KVS hits via cf.updateRequestOrigin and falls back on miss', async () => {
@@ -44,8 +47,14 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
     const createHandler = new Function('cf', `${bodyWithoutImport}\nreturn handler;`);
 
     const kvsData = new Map<string, string>([
-      ['42', JSON.stringify({ domain: 'abc.lambda-url.ap-northeast-1.on.aws', oac: true, timeout: 30 })],
-      ['no-oac', JSON.stringify({ domain: 'pub.lambda-url.ap-northeast-1.on.aws', oac: false, timeout: 15 })],
+      [
+        '42',
+        JSON.stringify({ domain: 'abc.lambda-url.ap-northeast-1.on.aws', oac: true, timeout: 30 }),
+      ],
+      [
+        'no-oac',
+        JSON.stringify({ domain: 'pub.lambda-url.ap-northeast-1.on.aws', oac: false, timeout: 15 }),
+      ],
       ['plain', 'plain.lambda-url.ap-northeast-1.on.aws'],
     ]);
 
@@ -120,7 +129,10 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
     const createHandler = new Function('cf', `${bodyWithoutImport}\nreturn handler;`);
 
     const kvsData = new Map<string, string>([
-      ['42', JSON.stringify({ domain: 'abc.lambda-url.ap-northeast-1.on.aws', oac: true, timeout: 30 })],
+      [
+        '42',
+        JSON.stringify({ domain: 'abc.lambda-url.ap-northeast-1.on.aws', oac: true, timeout: 30 }),
+      ],
     ]);
     let headerPresentAtUpdateCall = false;
     let currentReq: any = null;
@@ -145,7 +157,11 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
       },
     };
     await handler({ request: currentReq });
-    assert.equal(headerPresentAtUpdateCall, false, 'Incoming header must be deleted before updateRequestOrigin');
+    assert.equal(
+      headerPresentAtUpdateCall,
+      false,
+      'Incoming header must be deleted before updateRequestOrigin',
+    );
     assert.equal('x-lwf-routed-subdomain' in currentReq.headers, false);
 
     currentReq = {
@@ -179,7 +195,10 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
 
     const arn = await ensureCloudFrontKvs('E1PDK09ESKHJWT');
     assert.equal(arn, expectedArn);
-    assert.equal(cfCommands.some((c) => c instanceof CreateKeyValueStoreCommand), false);
+    assert.equal(
+      cfCommands.some((c) => c instanceof CreateKeyValueStoreCommand),
+      false,
+    );
   });
 
   test('ensureCloudFrontKvs creates KVS when missing and polls until READY', async (t) => {
@@ -219,7 +238,10 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
     const arn = await ensureCloudFrontKvs('E1PDK09ESKHJWT', { sleep: async () => {} });
     assert.equal(arn, expectedArn);
     assert.equal(describeCalls, 3);
-    assert.equal(cfCommands.some((c) => c instanceof CreateKeyValueStoreCommand), true);
+    assert.equal(
+      cfCommands.some((c) => c instanceof CreateKeyValueStoreCommand),
+      true,
+    );
   });
 
   test('ensureCloudFrontKvs recovers from EntityAlreadyExists race condition', async (t) => {
@@ -312,9 +334,9 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
         await upsertSubdomainRouteInKvs(
           'arn:aws:cloudfront::123456789012:key-value-store/11111111-2222-3333-4444-555555555555',
           '42',
-          { domain: 'a.lambda-url.ap-northeast-1.on.aws', oac: true, timeout: 30 }
+          { domain: 'a.lambda-url.ap-northeast-1.on.aws', oac: true, timeout: 30 },
         ),
-      /Persistent conflict/
+      /Persistent conflict/,
     );
     assert.equal(attempts, 3);
   });
@@ -422,10 +444,13 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
       timeout: 45,
     });
 
-    assert.equal(cfCommands.some((c) => c instanceof CreateOriginAccessControlCommand), false);
-    const updateDistCmd = cfCommands.find(
-      (c) => c instanceof UpdateDistributionCommand
-    ) as UpdateDistributionCommand | undefined;
+    assert.equal(
+      cfCommands.some((c) => c instanceof CreateOriginAccessControlCommand),
+      false,
+    );
+    const updateDistCmd = cfCommands.find((c) => c instanceof UpdateDistributionCommand) as
+      | UpdateDistributionCommand
+      | undefined;
     assert.ok(updateDistCmd, 'Expected UpdateDistributionCommand on first-time function attach');
     assert.deepEqual(updateDistCmd.input.DistributionConfig?.Origins?.Items, originalOrigins);
     assert.deepEqual(
@@ -433,7 +458,7 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
       {
         Quantity: 1,
         Items: [{ EventType: 'viewer-request', FunctionARN: fnArn }],
-      }
+      },
     );
 
     const putCmd = kvsCommands.find((c) => c instanceof PutKeyCommand) as PutKeyCommand | undefined;
@@ -456,7 +481,10 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
     t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
       cfCommands.push(cmd);
       if (cmd instanceof DescribeCfKvsCommand) {
-        return { ETag: 'KVS-E1', KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' } };
+        return {
+          ETag: 'KVS-E1',
+          KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' },
+        };
       }
       if (cmd instanceof DescribeCfFunctionCommand) {
         return {
@@ -506,10 +534,22 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
       timeout: 30,
     });
 
-    assert.equal(cfCommands.some((c) => c instanceof UpdateDistributionCommand), false);
-    assert.equal(cfCommands.some((c) => c instanceof UpdateCfFunctionCommand), false);
-    assert.equal(cfCommands.some((c) => c instanceof PublishCfFunctionCommand), false);
-    assert.equal(kvsCommands.some((c) => c instanceof PutKeyCommand), true);
+    assert.equal(
+      cfCommands.some((c) => c instanceof UpdateDistributionCommand),
+      false,
+    );
+    assert.equal(
+      cfCommands.some((c) => c instanceof UpdateCfFunctionCommand),
+      false,
+    );
+    assert.equal(
+      cfCommands.some((c) => c instanceof PublishCfFunctionCommand),
+      false,
+    );
+    assert.equal(
+      kvsCommands.some((c) => c instanceof PutKeyCommand),
+      true,
+    );
   });
 
   test('syncCloudFrontSubdomainRouting checks LIVE stage config and updates/publishes when LIVE KVS association is stale', async (t) => {
@@ -521,7 +561,10 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
     t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
       cfCommands.push(cmd);
       if (cmd instanceof DescribeCfKvsCommand) {
-        return { ETag: 'KVS-E1', KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' } };
+        return {
+          ETag: 'KVS-E1',
+          KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' },
+        };
       }
       if (cmd instanceof DescribeCfFunctionCommand) {
         if (cmd.input.Stage === 'LIVE') {
@@ -592,9 +635,18 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
       timeout: 30,
     });
 
-    assert.equal(cfCommands.some((c) => c instanceof UpdateCfFunctionCommand), true);
-    assert.equal(cfCommands.some((c) => c instanceof PublishCfFunctionCommand), true);
-    assert.equal(cfCommands.some((c) => c instanceof UpdateDistributionCommand), false);
+    assert.equal(
+      cfCommands.some((c) => c instanceof UpdateCfFunctionCommand),
+      true,
+    );
+    assert.equal(
+      cfCommands.some((c) => c instanceof PublishCfFunctionCommand),
+      true,
+    );
+    assert.equal(
+      cfCommands.some((c) => c instanceof UpdateDistributionCommand),
+      false,
+    );
   });
 
   test('syncCloudFrontSubdomainRouting recovers from FunctionAlreadyExists and UpdateDistribution PreconditionFailed races', async (t) => {
@@ -608,7 +660,10 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
 
     t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
       if (cmd instanceof DescribeCfKvsCommand) {
-        return { ETag: 'KVS-E1', KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' } };
+        return {
+          ETag: 'KVS-E1',
+          KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' },
+        };
       }
       if (cmd instanceof DescribeCfFunctionCommand) {
         describeFnCalls++;
@@ -701,7 +756,10 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
     t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
       cfCommands.push(cmd);
       if (cmd instanceof DescribeCfKvsCommand) {
-        return { ETag: 'KVS-E1', KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' } };
+        return {
+          ETag: 'KVS-E1',
+          KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' },
+        };
       }
       if (cmd instanceof DescribeCfFunctionCommand) {
         return {
@@ -749,16 +807,21 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
           oac: true,
           timeout: 30,
         }),
-      /KeyValueStoreArn/
+      /KeyValueStoreArn/,
     );
-    assert.equal(cfCommands.some((c) => c instanceof UpdateDistributionCommand), false);
+    assert.equal(
+      cfCommands.some((c) => c instanceof UpdateDistributionCommand),
+      false,
+    );
   });
 
   test('syncCloudFrontSubdomainRouting only updates KVS when KeyValueStoreArn is explicitly configured', async (t) => {
     const explicitKvsArn = 'arn:aws:cloudfront::123456789012:key-value-store/tf-managed-kvs';
 
     t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
-      throw new Error(`CloudFront control plane should not be called, got: ${cmd.constructor.name}`);
+      throw new Error(
+        `CloudFront control plane should not be called, got: ${cmd.constructor.name}`,
+      );
     });
 
     const kvsCommands: any[] = [];
@@ -795,7 +858,10 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
     t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
       cfCommands.push(cmd);
       if (cmd instanceof DescribeCfKvsCommand) {
-        return { ETag: 'KVS-E', KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' } };
+        return {
+          ETag: 'KVS-E',
+          KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' },
+        };
       }
       throw new Error(`Unexpected CloudFront command during cleanup: ${cmd.constructor.name}`);
     });
@@ -816,8 +882,14 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
     });
 
     assert.deepEqual(deletedKeys, ['42']);
-    assert.equal(cfCommands.some((c) => c instanceof GetDistributionConfigCommand), false);
-    assert.equal(cfCommands.some((c) => c instanceof UpdateDistributionCommand), false);
+    assert.equal(
+      cfCommands.some((c) => c instanceof GetDistributionConfigCommand),
+      false,
+    );
+    assert.equal(
+      cfCommands.some((c) => c instanceof UpdateDistributionCommand),
+      false,
+    );
   });
 
   test('cleanupCloudFrontSubdomainRouting with explicit KeyValueStoreArn skips all CloudFront control-plane calls', async (t) => {
@@ -825,7 +897,9 @@ describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
       'arn:aws:cloudfront::123456789012:key-value-store/99999999-aaaa-bbbb-cccc-dddddddddddd';
 
     t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
-      throw new Error(`CloudFront control plane should not be called, got: ${cmd.constructor.name}`);
+      throw new Error(
+        `CloudFront control plane should not be called, got: ${cmd.constructor.name}`,
+      );
     });
 
     const deleted: Array<{ kvsArn?: string; key?: string }> = [];

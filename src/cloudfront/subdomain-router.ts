@@ -160,7 +160,7 @@ export async function ensureCloudFrontKvs(
   options?: {
     cfClient?: CloudFrontClient;
     sleep?: (ms: number) => Promise<void>;
-  }
+  },
 ): Promise<string> {
   const cf = options?.cfClient ?? createCloudFrontClient();
   const sleep = options?.sleep ?? defaultSleep;
@@ -185,7 +185,7 @@ export async function ensureCloudFrontKvs(
       return arn;
     }
     throw new Error(
-      `Timed out waiting for CloudFront KeyValueStore '${kvsName}' to become READY (status: ${status || 'unknown'}).`
+      `Timed out waiting for CloudFront KeyValueStore '${kvsName}' to become READY (status: ${status || 'unknown'}).`,
     );
   };
 
@@ -206,7 +206,7 @@ export async function ensureCloudFrontKvs(
       new CreateKeyValueStoreCommand({
         Name: kvsName,
         Comment: 'Dynamic Subdomain Routing table managed by lwf',
-      })
+      }),
     );
     const arn = await waitUntilReady(created.KeyValueStore?.ARN, created.KeyValueStore?.Status);
     ui.success(`CloudFront KeyValueStore ready: ${ui.colors.dim(arn)}`);
@@ -229,7 +229,7 @@ export async function upsertSubdomainRouteInKvs(
   kvsArn: string,
   subdomain: string,
   entry: SubdomainRouteEntry,
-  kvsClient?: CloudFrontKeyValueStoreClient
+  kvsClient?: CloudFrontKeyValueStoreClient,
 ): Promise<void> {
   const kvs = kvsClient ?? createCloudFrontKvsClient();
   const value = JSON.stringify(entry);
@@ -247,7 +247,7 @@ export async function upsertSubdomainRouteInKvs(
           Key: subdomain,
           Value: value,
           IfMatch: desc.ETag,
-        })
+        }),
       );
       return;
     } catch (err: any) {
@@ -265,13 +265,13 @@ export async function upsertSubdomainRouteInKvs(
 export async function deleteSubdomainRouteFromKvs(
   kvsArn: string,
   subdomain: string,
-  kvsClient?: CloudFrontKeyValueStoreClient
+  kvsClient?: CloudFrontKeyValueStoreClient,
 ): Promise<void> {
   const kvs = kvsClient ?? createCloudFrontKvsClient();
   const maxAttempts = 3;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    let desc;
+    let desc: { ETag?: string };
     try {
       desc = await kvs.send(new DescribeKvsDataCommand({ KvsARN: kvsArn }));
     } catch (err: any) {
@@ -289,7 +289,7 @@ export async function deleteSubdomainRouteFromKvs(
           KvsARN: kvsArn,
           Key: subdomain,
           IfMatch: desc.ETag,
-        })
+        }),
       );
       return;
     } catch (err: any) {
@@ -310,7 +310,7 @@ export async function deleteSubdomainRouteFromKvs(
 export async function ensureLiveSubdomainRouterFunction(
   distId: string,
   kvsArn: string,
-  cfClient?: CloudFrontClient
+  cfClient?: CloudFrontClient,
 ): Promise<string> {
   const cf = cfClient ?? createCloudFrontClient();
   const fnName = getSubdomainRouterFunctionName(distId);
@@ -328,21 +328,19 @@ export async function ensureLiveSubdomainRouterFunction(
   const checkLiveMatches = async (): Promise<{ matched: boolean; arn: string } | null> => {
     try {
       const liveDesc = await cf.send(
-        new DescribeCfFunctionCommand({ Name: fnName, Stage: 'LIVE' })
+        new DescribeCfFunctionCommand({ Name: fnName, Stage: 'LIVE' }),
       );
       const liveArn = liveDesc.FunctionSummary?.FunctionMetadata?.FunctionARN || '';
       const liveConfig = liveDesc.FunctionSummary?.FunctionConfig;
       const runtimeMatches = liveConfig?.Runtime === 'cloudfront-js-2.0';
       const kvsMatches = (liveConfig?.KeyValueStoreAssociations?.Items || []).some(
-        (a) => a.KeyValueStoreARN === kvsArn
+        (a) => a.KeyValueStoreARN === kvsArn,
       );
 
       let codeMatches = false;
       if (runtimeMatches && kvsMatches) {
         try {
-          const liveFn = await cf.send(
-            new GetCfFunctionCommand({ Name: fnName, Stage: 'LIVE' })
-          );
+          const liveFn = await cf.send(new GetCfFunctionCommand({ Name: fnName, Stage: 'LIVE' }));
           if (liveFn.FunctionCode) {
             codeMatches = Buffer.from(liveFn.FunctionCode).toString('utf-8') === fnCodeStr;
           }
@@ -361,7 +359,7 @@ export async function ensureLiveSubdomainRouterFunction(
 
   const updateAndPublishExisting = async (): Promise<string> => {
     const devDesc = await cf.send(
-      new DescribeCfFunctionCommand({ Name: fnName, Stage: 'DEVELOPMENT' })
+      new DescribeCfFunctionCommand({ Name: fnName, Stage: 'DEVELOPMENT' }),
     );
     const existingArn = devDesc.FunctionSummary?.FunctionMetadata?.FunctionARN || '';
     const updateRes = await cf.send(
@@ -370,10 +368,10 @@ export async function ensureLiveSubdomainRouterFunction(
         IfMatch: devDesc.ETag,
         FunctionConfig: desiredFnConfig,
         FunctionCode: fnCode,
-      })
+      }),
     );
     const pub = await cf.send(
-      new PublishCfFunctionCommand({ Name: fnName, IfMatch: updateRes.ETag })
+      new PublishCfFunctionCommand({ Name: fnName, IfMatch: updateRes.ETag }),
     );
     return (
       pub.FunctionSummary?.FunctionMetadata?.FunctionARN ||
@@ -397,10 +395,10 @@ export async function ensureLiveSubdomainRouterFunction(
         Name: fnName,
         FunctionConfig: desiredFnConfig,
         FunctionCode: fnCode,
-      })
+      }),
     );
     const pub = await cf.send(
-      new PublishCfFunctionCommand({ Name: fnName, IfMatch: createRes.ETag })
+      new PublishCfFunctionCommand({ Name: fnName, IfMatch: createRes.ETag }),
     );
     return (
       pub.FunctionSummary?.FunctionMetadata?.FunctionARN ||
@@ -427,13 +425,13 @@ export async function attachSubdomainRouterFunctionToDistribution(
   distId: string,
   fnName: string,
   functionArn: string,
-  cfClient?: CloudFrontClient
+  cfClient?: CloudFrontClient,
 ): Promise<void> {
   const cf = cfClient ?? createCloudFrontClient();
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     const { DistributionConfig, ETag } = await cf.send(
-      new GetDistributionConfigCommand({ Id: distId })
+      new GetDistributionConfigCommand({ Id: distId }),
     );
 
     if (!DistributionConfig) {
@@ -444,10 +442,9 @@ export async function attachSubdomainRouterFunctionToDistribution(
       return;
     }
 
-    const currentAssoc =
-      DistributionConfig.DefaultCacheBehavior.FunctionAssociations?.Items || [];
+    const currentAssoc = DistributionConfig.DefaultCacheBehavior.FunctionAssociations?.Items || [];
     const hasLwfAssoc = currentAssoc.some(
-      (a) => a.EventType === 'viewer-request' && a.FunctionARN?.includes(fnName)
+      (a) => a.EventType === 'viewer-request' && a.FunctionARN?.includes(fnName),
     );
 
     if (hasLwfAssoc) {
@@ -457,12 +454,12 @@ export async function attachSubdomainRouterFunctionToDistribution(
     const conflictingAssoc = currentAssoc.find((a) => a.EventType === 'viewer-request');
     if (conflictingAssoc) {
       throw new Error(
-        `CloudFront distribution '${distId}' already has a viewer-request function (${conflictingAssoc.FunctionARN}) attached to DefaultCacheBehavior. Integrate KVS lookup into that function and configure CloudFront.SubdomainRouting.KeyValueStoreArn to manage routes without modifying the distribution.`
+        `CloudFront distribution '${distId}' already has a viewer-request function (${conflictingAssoc.FunctionARN}) attached to DefaultCacheBehavior. Integrate KVS lookup into that function and configure CloudFront.SubdomainRouting.KeyValueStoreArn to manage routes without modifying the distribution.`,
       );
     }
 
     ui.info(
-      `Attaching CloudFront router function '${ui.colors.bold(fnName)}' to distribution ${ui.colors.bold(distId)}...`
+      `Attaching CloudFront router function '${ui.colors.bold(fnName)}' to distribution ${ui.colors.bold(distId)}...`,
     );
     const nextAssoc = [
       ...currentAssoc,
@@ -482,7 +479,7 @@ export async function attachSubdomainRouterFunctionToDistribution(
           Id: distId,
           DistributionConfig,
           IfMatch: ETag,
-        })
+        }),
       );
       return;
     } catch (err: any) {
@@ -508,27 +505,25 @@ export async function syncCloudFrontSubdomainRouting(
     kvsClient?: CloudFrontKeyValueStoreClient;
     clients?: CloudFrontClientBundle;
     sleep?: (ms: number) => Promise<void>;
-  }
+  },
 ): Promise<void> {
   const distId = options.distArn.split('/').pop() || options.distArn;
-  const domainName = options.endpointUrl
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '');
+  const domainName = options.endpointUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
   const timeout = Math.min(options.timeout, 60);
   const resolveKvsClient = () => deps?.kvsClient ?? deps?.clients?.getKvsClient();
 
   if (options.keyValueStoreArn) {
     ui.info(
-      `Updating CloudFront KeyValueStore route for ${ui.colors.cyan(options.subdomain)} -> ${ui.colors.dim(domainName)}...`
+      `Updating CloudFront KeyValueStore route for ${ui.colors.cyan(options.subdomain)} -> ${ui.colors.dim(domainName)}...`,
     );
     await upsertSubdomainRouteInKvs(
       options.keyValueStoreArn,
       options.subdomain,
       { domain: domainName, oac: options.oac, timeout },
-      resolveKvsClient()
+      resolveKvsClient(),
     );
     ui.success(
-      `CloudFront KeyValueStore updated with routing for ${ui.colors.cyan(options.subdomain)}!`
+      `CloudFront KeyValueStore updated with routing for ${ui.colors.cyan(options.subdomain)}!`,
     );
     return;
   }
@@ -547,12 +542,12 @@ export async function syncCloudFrontSubdomainRouting(
     kvsArn,
     options.subdomain,
     { domain: domainName, oac: options.oac, timeout },
-    resolveKvsClient()
+    resolveKvsClient(),
   );
   ui.success(
     `CloudFront distribution ${ui.colors.bold(distId)} updated with KVS routing for ${ui.colors.cyan(
-      options.subdomain
-    )}!`
+      options.subdomain,
+    )}!`,
   );
 }
 
@@ -566,15 +561,14 @@ export async function cleanupCloudFrontSubdomainRouting(
     cfClient?: CloudFrontClient;
     kvsClient?: CloudFrontKeyValueStoreClient;
     clients?: CloudFrontClientBundle;
-  }
+  },
 ): Promise<void> {
   const distId = options.distArn.split('/').pop() || options.distArn;
 
   try {
     let kvsArn = options.keyValueStoreArn;
     if (!kvsArn) {
-      const cf =
-        deps?.cfClient ?? deps?.clients?.getCloudFrontClient() ?? createCloudFrontClient();
+      const cf = deps?.cfClient ?? deps?.clients?.getCloudFrontClient() ?? createCloudFrontClient();
       const kvsName = getKvsName(distId);
       try {
         const desc = await cf.send(new DescribeCfKvsCommand({ Name: kvsName }));
@@ -594,10 +588,10 @@ export async function cleanupCloudFrontSubdomainRouting(
     await deleteSubdomainRouteFromKvs(
       kvsArn,
       options.subdomain,
-      deps?.kvsClient ?? deps?.clients?.getKvsClient()
+      deps?.kvsClient ?? deps?.clients?.getKvsClient(),
     );
     ui.success(
-      `Removed subdomain route '${options.subdomain}' from CloudFront KeyValueStore for distribution ${distId}.`
+      `Removed subdomain route '${options.subdomain}' from CloudFront KeyValueStore for distribution ${distId}.`,
     );
   } catch (err: any) {
     ui.warn(`Could not clean up CloudFront subdomain route: ${err.message}`);

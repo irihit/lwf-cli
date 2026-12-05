@@ -36,16 +36,14 @@ export async function ensureCloudFrontOac(cfClient?: CloudFrontClient): Promise<
   const oacName = getOacName();
 
   const findExistingOac = async (): Promise<string | undefined> => {
-    let marker: string | undefined = undefined;
+    let marker: string | undefined;
     do {
       const listRes: ListOriginAccessControlsCommandOutput = await cf.send(
-        new ListOriginAccessControlsCommand(marker ? { Marker: marker } : {})
+        new ListOriginAccessControlsCommand(marker ? { Marker: marker } : {}),
       );
       const items = listRes.OriginAccessControlList?.Items || [];
       const match = items.find(
-        (item) =>
-          item.Name === oacName &&
-          item.OriginAccessControlOriginType === 'lambda'
+        (item) => item.Name === oacName && item.OriginAccessControlOriginType === 'lambda',
       );
       if (match?.Id) {
         return match.Id;
@@ -53,7 +51,7 @@ export async function ensureCloudFrontOac(cfClient?: CloudFrontClient): Promise<
       const conflicting = items.find((item) => item.Name === oacName);
       if (conflicting) {
         throw new Error(
-          `Origin Access Control '${oacName}' already exists with origin type '${conflicting.OriginAccessControlOriginType}' instead of 'lambda'.`
+          `Origin Access Control '${oacName}' already exists with origin type '${conflicting.OriginAccessControlOriginType}' instead of 'lambda'.`,
         );
       }
       marker = listRes.OriginAccessControlList?.IsTruncated
@@ -79,7 +77,7 @@ export async function ensureCloudFrontOac(cfClient?: CloudFrontClient): Promise<
           SigningBehavior: 'always',
           SigningProtocol: 'sigv4',
         },
-      })
+      }),
     );
     const oacId = createRes.OriginAccessControl?.Id;
     if (!oacId) {
@@ -106,7 +104,7 @@ export async function ensureCloudFrontOac(cfClient?: CloudFrontClient): Promise<
  */
 export async function syncCloudFrontOac(
   options: SyncCloudFrontOacOptions,
-  cfClient?: CloudFrontClient
+  cfClient?: CloudFrontClient,
 ): Promise<void> {
   const distId = options.distArn.split('/').pop() || options.distArn;
   const cf = cfClient ?? createCloudFrontClient();
@@ -115,11 +113,11 @@ export async function syncCloudFrontOac(
   const endpointDomains = new Set(
     options.endpointUrls
       .map((url) => url.replace(/^https?:\/\//, '').replace(/\/.*$/, ''))
-      .filter(Boolean)
+      .filter(Boolean),
   );
 
   const { DistributionConfig, ETag } = await cf.send(
-    new GetDistributionConfigCommand({ Id: distId })
+    new GetDistributionConfigCommand({ Id: distId }),
   );
 
   if (!DistributionConfig) {
@@ -146,14 +144,14 @@ export async function syncCloudFrontOac(
         Id: distId,
         DistributionConfig,
         IfMatch: ETag,
-      })
+      }),
     );
     ui.success(
-      `Attached CloudFront OAC ${ui.colors.dim(oacId)} to ${updatedCount} origin(s) in distribution ${ui.colors.bold(distId)}.`
+      `Attached CloudFront OAC ${ui.colors.dim(oacId)} to ${updatedCount} origin(s) in distribution ${ui.colors.bold(distId)}.`,
     );
   } else if (matchedCount === 0) {
     ui.info(
-      `CloudFront OAC ${ui.colors.dim(oacId)} is ready. No existing origin in distribution ${ui.colors.bold(distId)} matched this function URL yet.`
+      `CloudFront OAC ${ui.colors.dim(oacId)} is ready. No existing origin in distribution ${ui.colors.bold(distId)} matched this function URL yet.`,
     );
   }
 }

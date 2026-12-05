@@ -61,7 +61,7 @@ describe('cloudfront/oac', () => {
     assert.equal(
       sentCommands.some((c) => c instanceof CreateOriginAccessControlCommand),
       false,
-      'Should reuse existing OAC without calling CreateOriginAccessControlCommand'
+      'Should reuse existing OAC without calling CreateOriginAccessControlCommand',
     );
   });
 
@@ -161,7 +161,7 @@ describe('cloudfront/oac', () => {
     assert.equal(
       cfCommands.some((c) => c instanceof UpdateDistributionCommand),
       false,
-      'Should not overwrite existing OriginAccessControlId'
+      'Should not overwrite existing OriginAccessControlId',
     );
   });
 });
