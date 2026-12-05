@@ -20,11 +20,17 @@ import {
   LambdaClient,
   GetFunctionCommand,
   CreateFunctionCommand,
+  DeleteFunctionCommand,
   GetFunctionUrlConfigCommand,
   CreateFunctionUrlConfigCommand,
   AddPermissionCommand,
 } from '@aws-sdk/client-lambda';
-import { IAMClient, GetRoleCommand } from '@aws-sdk/client-iam';
+import {
+  IAMClient,
+  GetRoleCommand,
+  DetachRolePolicyCommand,
+  DeleteRoleCommand,
+} from '@aws-sdk/client-iam';
 import { loadConfig } from './config.js';
 import { Deployer } from './deployer.js';
 
@@ -168,8 +174,6 @@ export default {
       );
 
       const deployer = new Deployer(config);
-      assert.equal(deployer.getRoleName(), 'preview-pr-app-execution-role-99');
-
       const res = await deployer.apply(true);
 
       assert.equal(res.isDryRun, true);
@@ -179,7 +183,7 @@ export default {
     }
   });
 
-  test('uses user-specified IAM execution role when provided in lambda.Role', async () => {
+  test('apply uses user-specified IAM execution role when provided in lambda.Role without calling IAM', async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-role-'));
     try {
       const cfgPath = path.join(tmpDir, 'lwf.config.ts');
@@ -187,6 +191,7 @@ export default {
         cfgPath,
         `
 export default {
+  regions: ['ap-northeast-1'],
   lambda: {
     FunctionName: 'custom-role-app',
     Role: 'arn:aws:iam::123456789012:role/MyPreCreatedRole',
@@ -197,11 +202,35 @@ export default {
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
+      t.mock.method(IAMClient.prototype, 'send', async (cmd: any) => {
+        throw new Error(
+          `IAM should not be called when lambda.Role is set, got: ${cmd.constructor.name}`,
+        );
+      });
+
+      const createdRoles: string[] = [];
+      t.mock.method(LambdaClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof GetFunctionCommand || cmd instanceof GetFunctionUrlConfigCommand) {
+          const err: any = new Error('Not found');
+          err.name = 'ResourceNotFoundException';
+          throw err;
+        }
+        if (cmd instanceof CreateFunctionCommand) {
+          createdRoles.push(cmd.input.Role || '');
+          return { RevisionId: 'rev-1' };
+        }
+        if (cmd instanceof CreateFunctionUrlConfigCommand) {
+          return { FunctionUrl: 'https://role.lambda-url.ap-northeast-1.on.aws/' };
+        }
+        if (cmd instanceof AddPermissionCommand) return {};
+        throw new Error(`Unexpected Lambda command: ${cmd.constructor.name}`);
+      });
+
       const config = await loadConfig(cfgPath);
       const deployer = new Deployer(config);
-      const roleArn = await deployer.ensureExecutionRole();
+      await deployer.apply(false);
 
-      assert.equal(roleArn, 'arn:aws:iam::123456789012:role/MyPreCreatedRole');
+      assert.deepEqual(createdRoles, ['arn:aws:iam::123456789012:role/MyPreCreatedRole']);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -315,7 +344,7 @@ export default {
     }
   });
 
-  test('deployToRegion grants public Function URL permission when CloudFront OAC is false and AuthType is NONE', async (t) => {
+  test('apply grants public Function URL permission when CloudFront OAC is false and AuthType is NONE', async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-oac-false-perm-'));
     try {
       const cfgPath = path.join(tmpDir, 'lwf.config.ts');
@@ -326,6 +355,7 @@ export default {
   regions: ['ap-northeast-1'],
   lambda: {
     FunctionName: 'cf-public-url-app',
+    Role: 'arn:aws:iam::123456789012:role/test-role',
   },
   cloudfront: {
     DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
@@ -359,11 +389,7 @@ export default {
 
       const config = await loadConfig(cfgPath);
       const deployer = new Deployer(config);
-      await deployer.deployToRegion(
-        'ap-northeast-1',
-        'arn:aws:iam::123456789012:role/test-role',
-        Buffer.from('zip'),
-      );
+      await deployer.apply(false);
 
       const urlCmd = lambdaCommands.find((c) => c instanceof CreateFunctionUrlConfigCommand) as
         | CreateFunctionUrlConfigCommand
@@ -381,7 +407,7 @@ export default {
     }
   });
 
-  test('delegates syncCloudFrontSubdomainRouting and cleanupCloudFrontSubdomainRouting to subdomain router', async (t) => {
+  test('apply and destroy sync and clean up KVS subdomain routing with subdomain-scoped role', async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-delegate-router-'));
     try {
       const kvsArn =
@@ -406,6 +432,32 @@ export default {
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
+      const roleNamesLookedUp: string[] = [];
+      t.mock.method(IAMClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof GetRoleCommand) {
+          roleNamesLookedUp.push(cmd.input.RoleName || '');
+          return { Role: { Arn: `arn:aws:iam::123456789012:role/${cmd.input.RoleName}` } };
+        }
+        if (cmd instanceof DetachRolePolicyCommand || cmd instanceof DeleteRoleCommand) {
+          return {};
+        }
+        throw new Error(`Unexpected IAM command: ${cmd.constructor.name}`);
+      });
+
+      t.mock.method(LambdaClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof GetFunctionCommand || cmd instanceof GetFunctionUrlConfigCommand) {
+          const err: any = new Error('Not found');
+          err.name = 'ResourceNotFoundException';
+          throw err;
+        }
+        if (cmd instanceof CreateFunctionCommand) return { RevisionId: 'rev-1' };
+        if (cmd instanceof CreateFunctionUrlConfigCommand) {
+          return { FunctionUrl: 'https://del.lambda-url.ap-northeast-1.on.aws/' };
+        }
+        if (cmd instanceof AddPermissionCommand || cmd instanceof DeleteFunctionCommand) return {};
+        throw new Error(`Unexpected Lambda command: ${cmd.constructor.name}`);
+      });
+
       const puts: PutKeyCommand[] = [];
       const deletes: DeleteKeyCommand[] = [];
       t.mock.method(CloudFrontKeyValueStoreClient.prototype, 'send', async (cmd: any) => {
@@ -423,14 +475,10 @@ export default {
 
       const config = await loadConfig(cfgPath, { subdomain: 'pr-5' });
       const deployer = new Deployer(config);
-      await deployer.syncCloudFrontSubdomainRouting(
-        'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-        'https://del.lambda-url.ap-northeast-1.on.aws/',
-      );
-      await deployer.cleanupCloudFrontSubdomainRouting(
-        'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-      );
+      await deployer.apply(false);
+      await deployer.destroy(true);
 
+      assert.deepEqual(roleNamesLookedUp, ['delegate-app-execution-role-pr-5']);
       assert.equal(puts.length, 1);
       assert.equal(puts[0].input.Key, 'pr-5');
       assert.deepEqual(JSON.parse(puts[0].input.Value || '{}'), {
@@ -445,7 +493,7 @@ export default {
     }
   });
 
-  test('apply propagates syncCloudFrontSubdomainRouting errors instead of succeeding with a warning', async (t) => {
+  test('apply propagates subdomain routing errors instead of succeeding with a warning', async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-apply-cf-err-'));
     try {
       const cfgPath = path.join(tmpDir, 'lwf.config.ts');
@@ -503,7 +551,7 @@ export default {
     }
   });
 
-  test('reuses a single CloudFrontClient across ensureCloudFrontOac and multiple syncCloudFrontOac calls', async (t) => {
+  test('apply reuses a single CloudFrontClient across OAC creation and multiple distributions', async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-reuse-oac-'));
     try {
       const cfgPath = path.join(tmpDir, 'lwf.config.ts');
@@ -511,7 +559,11 @@ export default {
         cfgPath,
         `
 export default {
-  lambda: { FunctionName: 'cf-reuse-oac' },
+  regions: ['ap-northeast-1'],
+  lambda: {
+    FunctionName: 'cf-reuse-oac',
+    Role: 'arn:aws:iam::123456789012:role/test-role',
+  },
   cloudfront: {
     DistributionArns: [
       'arn:aws:cloudfront::123456789012:distribution/E1DISTONE11111',
@@ -523,6 +575,20 @@ export default {
         'utf-8',
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      t.mock.method(LambdaClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof GetFunctionCommand || cmd instanceof GetFunctionUrlConfigCommand) {
+          const err: any = new Error('Not found');
+          err.name = 'ResourceNotFoundException';
+          throw err;
+        }
+        if (cmd instanceof CreateFunctionCommand) return { RevisionId: 'rev-1' };
+        if (cmd instanceof CreateFunctionUrlConfigCommand) {
+          return { FunctionUrl: 'https://fn.lambda-url.ap-northeast-1.on.aws/' };
+        }
+        if (cmd instanceof AddPermissionCommand) return {};
+        throw new Error(`Unexpected Lambda command: ${cmd.constructor.name}`);
+      });
 
       const seenCfClients = new Set<unknown>();
       t.mock.method(CloudFrontClient.prototype, 'send', async function (this: unknown, cmd: any) {
@@ -564,17 +630,7 @@ export default {
 
       const config = await loadConfig(cfgPath);
       const deployer = new Deployer(config);
-      const oacId = await deployer.ensureCloudFrontOac();
-      await deployer.syncCloudFrontOac(
-        'arn:aws:cloudfront::123456789012:distribution/E1DISTONE11111',
-        ['https://fn.lambda-url.ap-northeast-1.on.aws/'],
-        oacId,
-      );
-      await deployer.syncCloudFrontOac(
-        'arn:aws:cloudfront::123456789012:distribution/E2DISTTWO22222',
-        ['https://fn.lambda-url.ap-northeast-1.on.aws/'],
-        oacId,
-      );
+      await deployer.apply(false);
 
       assert.equal(seenCfClients.size, 1, 'Expected a single reused CloudFrontClient instance');
     } finally {
@@ -582,7 +638,7 @@ export default {
     }
   });
 
-  test('reuses a single CloudFrontKeyValueStoreClient across sync and cleanup calls', async (t) => {
+  test('apply and destroy reuse a single CloudFrontKeyValueStoreClient across multiple distributions', async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-reuse-kvs-'));
     try {
       const kvsArn =
@@ -592,7 +648,11 @@ export default {
         cfgPath,
         `
 export default {
-  lambda: { FunctionName: 'cf-reuse-kvs' },
+  regions: ['ap-northeast-1'],
+  lambda: {
+    FunctionName: 'cf-reuse-kvs',
+    Role: 'arn:aws:iam::123456789012:role/test-role',
+  },
   cloudfront: {
     DistributionArns: [
       'arn:aws:cloudfront::123456789012:distribution/E1DISTONE11111',
@@ -609,6 +669,25 @@ export default {
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
+      t.mock.method(IAMClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof DetachRolePolicyCommand || cmd instanceof DeleteRoleCommand) return {};
+        throw new Error(`Unexpected IAM command: ${cmd.constructor.name}`);
+      });
+
+      t.mock.method(LambdaClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof GetFunctionCommand || cmd instanceof GetFunctionUrlConfigCommand) {
+          const err: any = new Error('Not found');
+          err.name = 'ResourceNotFoundException';
+          throw err;
+        }
+        if (cmd instanceof CreateFunctionCommand) return { RevisionId: 'rev-1' };
+        if (cmd instanceof CreateFunctionUrlConfigCommand) {
+          return { FunctionUrl: 'https://fn.lambda-url.ap-northeast-1.on.aws/' };
+        }
+        if (cmd instanceof AddPermissionCommand || cmd instanceof DeleteFunctionCommand) return {};
+        throw new Error(`Unexpected Lambda command: ${cmd.constructor.name}`);
+      });
+
       const seenKvsClients = new Set<unknown>();
       t.mock.method(
         CloudFrontKeyValueStoreClient.prototype,
@@ -624,17 +703,8 @@ export default {
 
       const config = await loadConfig(cfgPath, { subdomain: '10' });
       const deployer = new Deployer(config);
-      await deployer.syncCloudFrontSubdomainRouting(
-        'arn:aws:cloudfront::123456789012:distribution/E1DISTONE11111',
-        'https://fn.lambda-url.ap-northeast-1.on.aws/',
-      );
-      await deployer.syncCloudFrontSubdomainRouting(
-        'arn:aws:cloudfront::123456789012:distribution/E2DISTTWO22222',
-        'https://fn.lambda-url.ap-northeast-1.on.aws/',
-      );
-      await deployer.cleanupCloudFrontSubdomainRouting(
-        'arn:aws:cloudfront::123456789012:distribution/E1DISTONE11111',
-      );
+      await deployer.apply(false);
+      await deployer.destroy(true);
 
       assert.equal(
         seenKvsClients.size,

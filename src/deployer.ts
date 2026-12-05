@@ -32,7 +32,6 @@ import {
 } from '@aws-sdk/client-iam';
 import {
   createCloudFrontClients,
-  getOacName as getCloudFrontOacName,
   ensureCloudFrontOac as ensureOac,
   syncCloudFrontOac as syncOac,
   syncCloudFrontSubdomainRouting as syncSubdomainRouting,
@@ -58,7 +57,7 @@ export class Deployer {
    * Get IAM execution role name.
    * If subdomain is specified, includes -${subdomain} as suffix.
    */
-  getRoleName(): string {
+  private getRoleName(): string {
     const sub = this.config.subdomain || this.config.cloudfront?.subdomainRouting?.subdomain;
     let base = this.config.name;
     if (sub && base.endsWith(`-${sub}`)) {
@@ -73,7 +72,7 @@ export class Deployer {
   /**
    * Ensure IAM execution role exists, creating it if needed.
    */
-  async ensureExecutionRole(): Promise<string> {
+  private async ensureExecutionRole(): Promise<string> {
     if (this.config.lambda.Role) {
       ui.info(`Using configured IAM execution role: ${ui.colors.bold(this.config.lambda.Role)}`);
       return this.config.lambda.Role;
@@ -136,7 +135,7 @@ export class Deployer {
   /**
    * Deploy function code and configuration to a single region via AWS SDK.
    */
-  async deployToRegion(
+  private async deployToRegion(
     region: string,
     roleArn: string,
     zipBuffer: Buffer,
@@ -332,72 +331,6 @@ export class Deployer {
   }
 
   /**
-   * Get CloudFront Origin Access Control (OAC) name for Lambda Function URLs.
-   */
-  getOacName(): string {
-    return getCloudFrontOacName();
-  }
-
-  /**
-   * Ensure a CloudFront Origin Access Control (OAC) for Lambda Function URLs exists.
-   */
-  async ensureCloudFrontOac(cfClient?: Parameters<typeof ensureOac>[0]): Promise<string> {
-    return await ensureOac(cfClient ?? this.cfClients.getCloudFrontClient());
-  }
-
-  /**
-   * Ensure CloudFront OAC is attached to matching Lambda Function URL origins on a distribution.
-   */
-  async syncCloudFrontOac(
-    distArn: string,
-    endpointUrls: string[],
-    resolvedOacId?: string,
-  ): Promise<void> {
-    await syncOac(
-      {
-        distArn,
-        functionName: this.config.name,
-        endpointUrls,
-        resolvedOacId,
-      },
-      this.cfClients.getCloudFrontClient(),
-    );
-  }
-
-  /**
-   * Sync CloudFront Subdomain Routing using KeyValueStore + cf.updateRequestOrigin().
-   * Never mutates DistributionConfig.Origins.
-   */
-  async syncCloudFrontSubdomainRouting(distArn: string, endpointUrl: string): Promise<void> {
-    await syncSubdomainRouting(
-      {
-        distArn,
-        endpointUrl,
-        subdomain: this.config.cloudfront?.subdomainRouting?.subdomain || 'preview',
-        oac: this.config.cloudfront?.oac ?? false,
-        timeout: this.config.timeout,
-        keyValueStoreArn: this.config.cloudfront?.subdomainRouting?.keyValueStoreArn,
-      },
-      { clients: this.cfClients },
-    );
-  }
-
-  /**
-   * Remove Subdomain Routing entry from CloudFront KeyValueStore on destroy.
-   * Never mutates DistributionConfig.
-   */
-  async cleanupCloudFrontSubdomainRouting(distArn: string): Promise<void> {
-    await cleanupSubdomainRouting(
-      {
-        distArn,
-        subdomain: this.config.cloudfront?.subdomainRouting?.subdomain || 'preview',
-        keyValueStoreArn: this.config.cloudfront?.subdomainRouting?.keyValueStoreArn,
-      },
-      { clients: this.cfClients },
-    );
-  }
-
-  /**
    * Show deployment plan without modifying remote resources.
    */
   async plan(): Promise<PackageResult> {
@@ -577,9 +510,21 @@ export class Deployer {
       if (this.config.cloudfront.subdomainRouting?.enabled) {
         ui.step(4, 5, 'Synchronizing CloudFront KVS subdomain routing');
         const firstEndpoint = endpointList[0];
+        const subdomain = this.config.cloudfront.subdomainRouting.subdomain || 'preview';
+        const keyValueStoreArn = this.config.cloudfront.subdomainRouting.keyValueStoreArn;
         for (const distArn of this.config.cloudfront.distributionArns) {
           try {
-            await this.syncCloudFrontSubdomainRouting(distArn, firstEndpoint);
+            await syncSubdomainRouting(
+              {
+                distArn,
+                endpointUrl: firstEndpoint,
+                subdomain,
+                oac: this.config.cloudfront.oac,
+                timeout: this.config.timeout,
+                keyValueStoreArn,
+              },
+              { clients: this.cfClients },
+            );
           } catch (err: any) {
             ui.error(`CloudFront subdomain routing failed (${distArn}): ${err.message}`);
             throw err;
@@ -589,10 +534,19 @@ export class Deployer {
       } else if (this.config.cloudfront.oac) {
         ui.step(4, 5, 'Synchronizing CloudFront Origin Access Control (OAC)');
         try {
-          const sharedOacId = await this.ensureCloudFrontOac();
+          const cfClient = this.cfClients.getCloudFrontClient();
+          const sharedOacId = await ensureOac(cfClient);
           for (const distArn of this.config.cloudfront.distributionArns) {
             try {
-              await this.syncCloudFrontOac(distArn, endpointList, sharedOacId);
+              await syncOac(
+                {
+                  distArn,
+                  functionName: this.config.name,
+                  endpointUrls: endpointList,
+                  resolvedOacId: sharedOacId,
+                },
+                cfClient,
+              );
             } catch (err: any) {
               ui.warn(`CloudFront OAC notice: ${err.message}`);
             }
@@ -786,8 +740,17 @@ export class Deployer {
     // Clean up CloudFront routing and origin if configured
     if (this.config.cloudfront?.subdomainRouting?.enabled) {
       ui.info(`Cleaning up CloudFront routing for '${this.config.name}'...`);
+      const subdomain = this.config.cloudfront.subdomainRouting.subdomain || 'preview';
+      const keyValueStoreArn = this.config.cloudfront.subdomainRouting.keyValueStoreArn;
       for (const distArn of this.config.cloudfront.distributionArns) {
-        await this.cleanupCloudFrontSubdomainRouting(distArn);
+        await cleanupSubdomainRouting(
+          {
+            distArn,
+            subdomain,
+            keyValueStoreArn,
+          },
+          { clients: this.cfClients },
+        );
       }
     }
 
