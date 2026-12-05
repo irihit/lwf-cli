@@ -52,4 +52,10 @@ describe('verify-version', () => {
   it('throws when --tag is passed without a value', () => {
     assert.throws(() => parseVerifyVersionArgs(['--tag']), /--tag requires a value/);
   });
+
+  it('throws on unknown flags or unexpected positional arguments', () => {
+    assert.throws(() => parseVerifyVersionArgs(['v9.9.9']), /Unexpected argument/);
+    assert.throws(() => parseVerifyVersionArgs(['--tags', 'v9.9.9']), /Unexpected argument/);
+    assert.throws(() => parseVerifyVersionArgs(['--', 'v9.9.9']), /Unexpected argument/);
+  });
 });

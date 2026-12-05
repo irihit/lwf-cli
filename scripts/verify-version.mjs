@@ -15,6 +15,8 @@ export function parseVerifyVersionArgs(argv) {
       i++;
     } else if (arg.startsWith('--tag=')) {
       tag = arg.slice('--tag='.length);
+    } else {
+      throw new Error(`Unexpected argument "${arg}". Usage: verify-version.mjs [--tag vX.Y.Z]`);
     }
   }
   return { tag };
