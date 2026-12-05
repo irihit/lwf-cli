@@ -42,10 +42,17 @@
     "!dist/**/*.test.*"
   ],
   "scripts": {
-    "build": "tsc && chmod +x dist/bin/lwf.js",
+    "build": "rm -rf dist && tsc && chmod +x dist/bin/lwf.js",
     "watch": "tsc --watch",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run lint && npm run format:check && npm run typecheck",
+    "verify:version": "node scripts/verify-version.mjs",
+    "verify:pack": "node scripts/verify-pack.mjs",
     "prepublishOnly": "npm run test:src",
-    "test": "node --test 'dist/**/*.test.js'",
+    "test": "node --test 'dist/**/*.test.js' 'scripts/**/*.test.mjs'",
     "test:src": "npm run build && npm test"
   },
   "dependencies": {
@@ -54,6 +61,7 @@
     "@aws-sdk/client-lambda": "^3.1152.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@types/node": "^24.0.0",
     "typescript": "^5.8.0"
   },

@@ -40,7 +40,11 @@ describe('packager', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-pkg-'));
     try {
       const cfgPath = path.join(tmpDir, 'lwf.config.ts');
-      fs.writeFileSync(cfgPath, "export default { lambda: { FunctionName: 'test-pkg' } };\n", 'utf-8');
+      fs.writeFileSync(
+        cfgPath,
+        "export default { lambda: { FunctionName: 'test-pkg' } };\n",
+        'utf-8',
+      );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), "console.log('hi');", 'utf-8');
       fs.writeFileSync(path.join(tmpDir, '.env.secret'), 'SECRET=123', 'utf-8');
 
@@ -92,7 +96,11 @@ describe('packager', () => {
       fs.writeFileSync(path.join(distDir, 'utils.js'), 'export const util = 1;', 'utf-8');
       fs.writeFileSync(path.join(libDir, 'index.js'), 'module.exports = {};', 'utf-8');
       fs.writeFileSync(path.join(cacheDir, 'cache.bin'), 'cache data', 'utf-8');
-      fs.writeFileSync(path.join(tmpDir, 'package.json'), '{"name":"app","type":"module"}', 'utf-8');
+      fs.writeFileSync(
+        path.join(tmpDir, 'package.json'),
+        '{"name":"app","type":"module"}',
+        'utf-8',
+      );
       fs.writeFileSync(path.join(tmpDir, '.env'), 'SECRET=val', 'utf-8');
 
       const cfgPath = path.join(tmpDir, 'lwf.config.ts');
@@ -106,7 +114,7 @@ describe('packager', () => {
             'package.json'
           ]
         };\n`,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath);
@@ -161,7 +169,7 @@ describe('packager', () => {
           lambda: { FunctionName: 'test-arr-app' },
           Code: ['dist']
         };\n`,
-        'utf-8'
+        'utf-8',
       );
 
       const config = await loadConfig(cfgPath);

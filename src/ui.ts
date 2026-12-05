@@ -65,19 +65,16 @@ export function table(rows: Array<[string, string]>, title = ''): void {
 export function printBox(
   content: string[],
   title = '',
-  borderColor: 'green' | 'yellow' | 'cyan' = 'cyan'
+  borderColor: 'green' | 'yellow' | 'cyan' = 'cyan',
 ): void {
   const maxLen = Math.max(...content.map((l) => l.length), 40, title.length + 4);
   const width = maxLen + 4;
 
   const colorFn =
-    borderColor === 'green'
-      ? colors.green
-      : borderColor === 'yellow'
-      ? colors.yellow
-      : colors.cyan;
+    borderColor === 'green' ? colors.green : borderColor === 'yellow' ? colors.yellow : colors.cyan;
 
-  const topBorder = `╭─ ${colors.bold(title)} ` + '─'.repeat(Math.max(0, width - title.length - 5)) + '╮';
+  const topBorder =
+    `╭─ ${colors.bold(title)} ` + '─'.repeat(Math.max(0, width - title.length - 5)) + '╮';
   const bottomBorder = '╰' + '─'.repeat(width - 1) + '╯';
 
   console.log(colorFn(topBorder));

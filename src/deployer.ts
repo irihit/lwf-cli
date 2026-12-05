@@ -44,7 +44,7 @@ import {
   OriginAccessControlAlreadyExists,
 } from '@aws-sdk/client-cloudfront';
 import * as ui from './ui.js';
-import { LwfConfig, DeployResult, PackageResult, DeploymentState } from './types.js';
+import type { LwfConfig, DeployResult, PackageResult, DeploymentState } from './types.js';
 import { createPackage } from './packager.js';
 
 export class Deployer {
@@ -112,7 +112,7 @@ export class Deployer {
         RoleName: roleName,
         AssumeRolePolicyDocument: assumeRolePolicy,
         Description: `Execution role for Lambda Web Function ${this.config.name} (managed by lwf)`,
-      })
+      }),
     );
 
     const roleArn = createRes.Role?.Arn;
@@ -125,7 +125,7 @@ export class Deployer {
       new AttachRolePolicyCommand({
         RoleName: roleName,
         PolicyArn: 'arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole',
-      })
+      }),
     );
 
     ui.success(`Created IAM execution role: ${ui.colors.dim(roleArn)}`);
@@ -142,7 +142,7 @@ export class Deployer {
   async deployToRegion(
     region: string,
     roleArn: string,
-    zipBuffer: Buffer
+    zipBuffer: Buffer,
   ): Promise<{ endpointUrl: string; revisionId: string }> {
     const lambda = new LambdaClient({ region });
     let functionExists = false;
@@ -205,7 +205,7 @@ export class Deployer {
           FunctionName: this.config.name,
           ZipFile: zipBuffer,
           Architectures: this.config.lambda.Architectures,
-        })
+        }),
       );
       revisionId = updateCodeRes.RevisionId || 'updated';
 
@@ -237,13 +237,15 @@ export class Deployer {
     let endpointUrl = '';
     const useCloudFrontOac = this.config.cloudfront?.oac ?? false;
     const authType =
-      this.config.functionUrl.AuthType === 'AWS_IAM' || this.config.auth === 'iam' || useCloudFrontOac
+      this.config.functionUrl.AuthType === 'AWS_IAM' ||
+      this.config.auth === 'iam' ||
+      useCloudFrontOac
         ? 'AWS_IAM'
         : 'NONE';
 
     try {
       const urlConfig = await lambda.send(
-        new GetFunctionUrlConfigCommand({ FunctionName: this.config.name })
+        new GetFunctionUrlConfigCommand({ FunctionName: this.config.name }),
       );
       endpointUrl = urlConfig.FunctionUrl || '';
 
@@ -254,7 +256,7 @@ export class Deployer {
           AuthType: authType,
           Cors: this.config.functionUrl.Cors,
           InvokeMode: this.config.functionUrl.InvokeMode,
-        })
+        }),
       );
       endpointUrl = updateUrlRes.FunctionUrl || endpointUrl;
     } catch (err: any) {
@@ -266,7 +268,7 @@ export class Deployer {
             AuthType: authType,
             Cors: this.config.functionUrl.Cors,
             InvokeMode: this.config.functionUrl.InvokeMode,
-          })
+          }),
         );
         endpointUrl = createUrlRes.FunctionUrl || '';
       } else {
@@ -293,11 +295,16 @@ export class Deployer {
               Principal: 'cloudfront.amazonaws.com',
               SourceArn: distArn,
               FunctionUrlAuthType: authType,
-            })
+            }),
           );
-          ui.success(`[${region}] Granted InvokeFunctionUrl to CloudFront: ${ui.colors.dim(distArn)}`);
+          ui.success(
+            `[${region}] Granted InvokeFunctionUrl to CloudFront: ${ui.colors.dim(distArn)}`,
+          );
         } catch (err: any) {
-          if (err instanceof ResourceConflictException || err.name === 'ResourceConflictException') {
+          if (
+            err instanceof ResourceConflictException ||
+            err.name === 'ResourceConflictException'
+          ) {
             // Already permitted, safe to ignore
           } else {
             ui.warn(`[${region}] CloudFront permission notice (${distId}): ${err.message}`);
@@ -313,10 +320,12 @@ export class Deployer {
             Action: 'lambda:InvokeFunctionUrl',
             Principal: '*',
             FunctionUrlAuthType: 'NONE',
-          })
+          }),
         );
       } catch (err: any) {
-        if (!(err instanceof ResourceConflictException || err.name === 'ResourceConflictException')) {
+        if (
+          !(err instanceof ResourceConflictException || err.name === 'ResourceConflictException')
+        ) {
           // Ignore if permission already exists
         }
       }
@@ -340,16 +349,14 @@ export class Deployer {
     const oacName = this.getOacName();
 
     const findExistingOac = async (): Promise<string | undefined> => {
-      let marker: string | undefined = undefined;
+      let marker: string | undefined;
       do {
         const listRes: ListOriginAccessControlsCommandOutput = await cf.send(
-          new ListOriginAccessControlsCommand(marker ? { Marker: marker } : {})
+          new ListOriginAccessControlsCommand(marker ? { Marker: marker } : {}),
         );
         const items = listRes.OriginAccessControlList?.Items || [];
         const match = items.find(
-          (item) =>
-            item.Name === oacName &&
-            item.OriginAccessControlOriginType === 'lambda'
+          (item) => item.Name === oacName && item.OriginAccessControlOriginType === 'lambda',
         );
         if (match?.Id) {
           return match.Id;
@@ -357,7 +364,7 @@ export class Deployer {
         const conflicting = items.find((item) => item.Name === oacName);
         if (conflicting) {
           throw new Error(
-            `Origin Access Control '${oacName}' already exists with origin type '${conflicting.OriginAccessControlOriginType}' instead of 'lambda'.`
+            `Origin Access Control '${oacName}' already exists with origin type '${conflicting.OriginAccessControlOriginType}' instead of 'lambda'.`,
           );
         }
         marker = listRes.OriginAccessControlList?.IsTruncated
@@ -383,7 +390,7 @@ export class Deployer {
             SigningBehavior: 'always',
             SigningProtocol: 'sigv4',
           },
-        })
+        }),
       );
       const oacId = createRes.OriginAccessControl?.Id;
       if (!oacId) {
@@ -411,7 +418,7 @@ export class Deployer {
   async syncCloudFrontOac(
     distArn: string,
     endpointUrls: string[],
-    resolvedOacId?: string
+    resolvedOacId?: string,
   ): Promise<void> {
     const distId = distArn.split('/').pop() || distArn;
     const cf = new CloudFrontClient({});
@@ -420,11 +427,11 @@ export class Deployer {
     const endpointDomains = new Set(
       endpointUrls
         .map((url) => url.replace(/^https?:\/\//, '').replace(/\/.*$/, ''))
-        .filter(Boolean)
+        .filter(Boolean),
     );
 
     const { DistributionConfig, ETag } = await cf.send(
-      new GetDistributionConfigCommand({ Id: distId })
+      new GetDistributionConfigCommand({ Id: distId }),
     );
 
     if (!DistributionConfig) {
@@ -451,14 +458,14 @@ export class Deployer {
           Id: distId,
           DistributionConfig,
           IfMatch: ETag,
-        })
+        }),
       );
       ui.success(
-        `Attached CloudFront OAC ${ui.colors.dim(oacId)} to ${updatedCount} origin(s) in distribution ${ui.colors.bold(distId)}.`
+        `Attached CloudFront OAC ${ui.colors.dim(oacId)} to ${updatedCount} origin(s) in distribution ${ui.colors.bold(distId)}.`,
       );
     } else if (matchedCount === 0) {
       ui.info(
-        `CloudFront OAC ${ui.colors.dim(oacId)} is ready. No existing origin in distribution ${ui.colors.bold(distId)} matched this function URL yet.`
+        `CloudFront OAC ${ui.colors.dim(oacId)} is ready. No existing origin in distribution ${ui.colors.bold(distId)} matched this function URL yet.`,
       );
     }
   }
@@ -469,25 +476,22 @@ export class Deployer {
   async syncCloudFrontSubdomainRouting(
     distArn: string,
     endpointUrl: string,
-    resolvedOacId?: string
+    resolvedOacId?: string,
   ): Promise<void> {
     const distId = distArn.split('/').pop() || distArn;
     const cf = new CloudFrontClient({});
-    const domainName = endpointUrl
-      .replace(/^https?:\/\//, '')
-      .replace(/\/.*$/, '');
+    const domainName = endpointUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
     const originId = `lwf-origin-${this.config.name}`;
-    const subdomain =
-      this.config.cloudfront?.subdomainRouting?.subdomain || 'preview';
+    const subdomain = this.config.cloudfront?.subdomainRouting?.subdomain || 'preview';
     const useCloudFrontOac = this.config.cloudfront?.oac ?? false;
-    const oacId = useCloudFrontOac
-      ? resolvedOacId || (await this.ensureCloudFrontOac(cf))
-      : '';
+    const oacId = useCloudFrontOac ? resolvedOacId || (await this.ensureCloudFrontOac(cf)) : '';
 
-    ui.info(`Updating CloudFront distribution ${ui.colors.bold(distId)} with origin '${originId}'...`);
+    ui.info(
+      `Updating CloudFront distribution ${ui.colors.bold(distId)} with origin '${originId}'...`,
+    );
 
     const { DistributionConfig, ETag } = await cf.send(
-      new GetDistributionConfigCommand({ Id: distId })
+      new GetDistributionConfigCommand({ Id: distId }),
     );
 
     if (!DistributionConfig) {
@@ -561,7 +565,7 @@ function handler(event) {
             Runtime: 'cloudfront-js-2.0',
           },
           FunctionCode: fnCode,
-        })
+        }),
       );
       await cf.send(new PublishCfFunctionCommand({ Name: fnName, IfMatch: updateRes.ETag }));
       functionArn = updateRes.FunctionSummary?.FunctionMetadata?.FunctionARN || functionArn;
@@ -575,10 +579,10 @@ function handler(event) {
               Runtime: 'cloudfront-js-2.0',
             },
             FunctionCode: fnCode,
-          })
+          }),
         );
         const pub = await cf.send(
-          new PublishCfFunctionCommand({ Name: fnName, IfMatch: createRes.ETag })
+          new PublishCfFunctionCommand({ Name: fnName, IfMatch: createRes.ETag }),
         );
         functionArn = pub.FunctionSummary?.FunctionMetadata?.FunctionARN || '';
       }
@@ -589,7 +593,7 @@ function handler(event) {
       const currentAssoc =
         DistributionConfig.DefaultCacheBehavior.FunctionAssociations?.Items || [];
       const hasAssoc = currentAssoc.some(
-        (a) => a.EventType === 'viewer-request' && a.FunctionARN?.includes(fnName)
+        (a) => a.EventType === 'viewer-request' && a.FunctionARN?.includes(fnName),
       );
       if (!hasAssoc) {
         currentAssoc.push({
@@ -609,12 +613,12 @@ function handler(event) {
         Id: distId,
         DistributionConfig,
         IfMatch: ETag,
-      })
+      }),
     );
     ui.success(
       `CloudFront distribution ${ui.colors.bold(distId)} updated with routing for ${ui.colors.cyan(
-        subdomain
-      )}!`
+        subdomain,
+      )}!`,
     );
   }
 
@@ -628,7 +632,7 @@ function handler(event) {
 
     try {
       const { DistributionConfig, ETag } = await cf.send(
-        new GetDistributionConfigCommand({ Id: distId })
+        new GetDistributionConfigCommand({ Id: distId }),
       );
       if (!DistributionConfig || !DistributionConfig.Origins?.Items) return;
 
@@ -643,7 +647,7 @@ function handler(event) {
             Id: distId,
             DistributionConfig,
             IfMatch: ETag,
-          })
+          }),
         );
         ui.success(`Removed origin '${originId}' from CloudFront distribution ${distId}.`);
       }
@@ -694,7 +698,7 @@ function handler(event) {
         ['Env Variables', String(Object.keys(this.config.env).length)],
         ['Deploy Engine', ui.colors.green('Direct AWS SDK (No CloudFormation)')],
       ],
-      'Function Specifications'
+      'Function Specifications',
     );
 
     ui.step(2, 3, 'Artifact Packaging');
@@ -705,7 +709,7 @@ function handler(event) {
         ['Package Size', packageRes.sizeStr],
         ['SHA256 Hash', `${packageRes.sha256.slice(0, 16)}...`],
       ],
-      'Artifact Metadata'
+      'Artifact Metadata',
     );
 
     ui.step(3, 3, 'Target Regional Endpoints & Routing');
@@ -724,7 +728,7 @@ function handler(event) {
       const previewUrl = this.config.cloudfront.subdomainRouting.previewUrl;
       const originId = `lwf-origin-${this.config.name}`;
       ui.info(
-        `Preview Routing: Subdomain ${ui.colors.cyan(routingSub)} routes to Origin '${ui.colors.bold(originId)}'`
+        `Preview Routing: Subdomain ${ui.colors.cyan(routingSub)} routes to Origin '${ui.colors.bold(originId)}'`,
       );
       if (previewUrl) {
         ui.info(`Expected Preview URL: ${ui.colors.green(previewUrl)}`);
@@ -740,14 +744,14 @@ function handler(event) {
   async apply(dryRun = false): Promise<DeployResult> {
     ui.header(
       'Deploying Lambda Web Function (Direct AWS SDK)',
-      `${this.config.name} -> ${this.config.regions.join(', ')}`
+      `${this.config.name} -> ${this.config.regions.join(', ')}`,
     );
 
     // 1. Package code
     ui.step(1, 4, 'Packaging code artifacts');
     const packageRes = await createPackage(this.config);
     ui.success(
-      `Packaged ${packageRes.fileCount} files (${packageRes.sizeStr}) -> SHA256: ${packageRes.sha256.slice(0, 12)}...`
+      `Packaged ${packageRes.fileCount} files (${packageRes.sizeStr}) -> SHA256: ${packageRes.sha256.slice(0, 12)}...`,
     );
 
     const zipBuffer = fs.readFileSync(packageRes.zipPath);
@@ -885,7 +889,7 @@ function handler(event) {
     endpoints: Record<string, string>,
     globalEndpoint: string | undefined,
     packageRes: PackageResult,
-    revisions: Record<string, string>
+    revisions: Record<string, string>,
   ): void {
     const buildDir = path.join(this.config.rootDir, '.lwf');
     if (!fs.existsSync(buildDir)) {
@@ -907,7 +911,7 @@ function handler(event) {
   private renderSuccessBox(
     endpoints: Record<string, string>,
     globalEndpoint: string | undefined,
-    isDryRun: boolean
+    isDryRun: boolean,
   ): void {
     const title = isDryRun ? 'DRY RUN COMPLETE' : 'DEPLOYMENT SUCCESSFUL';
     const lines = [
@@ -934,10 +938,8 @@ function handler(event) {
       }
       lines.push(
         `  🔒 OAC Auth: ${
-          this.config.cloudfront.oac
-            ? 'Enabled (Direct public access is blocked)'
-            : 'Disabled'
-        }`
+          this.config.cloudfront.oac ? 'Enabled (Direct public access is blocked)' : 'Disabled'
+        }`,
       );
     }
 
@@ -986,7 +988,7 @@ function handler(event) {
         ['Artifact Hash', `${(state.sha256 || '').slice(0, 16)}...`],
         ['Target Regions', (state.regions || this.config.regions).join(', ')],
       ],
-      'Overview'
+      'Overview',
     );
 
     if (state.endpoints && Object.keys(state.endpoints).length > 0) {
@@ -1010,7 +1012,7 @@ function handler(event) {
 
     if (!confirmed) {
       ui.warn(
-        `Are you sure you want to delete the Web Function '${this.config.name}' across all regions?`
+        `Are you sure you want to delete the Web Function '${this.config.name}' across all regions?`,
       );
       const rl = readline.createInterface({
         input: process.stdin,
@@ -1064,7 +1066,7 @@ function handler(event) {
           new DetachRolePolicyCommand({
             RoleName: roleName,
             PolicyArn: 'arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole',
-          })
+          }),
         );
         await iam.send(new DeleteRoleCommand({ RoleName: roleName }));
         ui.success(`IAM execution role '${roleName}' deleted.`);
