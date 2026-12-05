@@ -25,7 +25,7 @@ import {
   PutKeyCommand,
   DeleteKeyCommand,
 } from '@aws-sdk/client-cloudfront-keyvaluestore';
-import * as ui from './ui.js';
+import * as ui from '../ui.js';
 
 export interface SubdomainRouteEntry {
   domain: string;

@@ -28,7 +28,7 @@ import {
   deleteSubdomainRouteFromKvs,
   syncCloudFrontSubdomainRouting,
   cleanupCloudFrontSubdomainRouting,
-} from './cloudfront-subdomain-router.js';
+} from './subdomain-router.js';
 
 describe('cloudfront-subdomain-router (KVS + cf.updateRequestOrigin)', () => {
   test('getKvsName and getSubdomainRouterFunctionName derive normalized names from distribution ID', () => {

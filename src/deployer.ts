@@ -31,18 +31,12 @@ import {
   NoSuchEntityException,
 } from '@aws-sdk/client-iam';
 import {
-  CloudFrontClient,
-  GetDistributionConfigCommand,
-  UpdateDistributionCommand,
-  CreateOriginAccessControlCommand,
-  ListOriginAccessControlsCommand,
-  type ListOriginAccessControlsCommandOutput,
-  OriginAccessControlAlreadyExists,
-} from '@aws-sdk/client-cloudfront';
-import {
+  getOacName as getCloudFrontOacName,
+  ensureCloudFrontOac as ensureOac,
+  syncCloudFrontOac as syncOac,
   syncCloudFrontSubdomainRouting as syncSubdomainRouting,
   cleanupCloudFrontSubdomainRouting as cleanupSubdomainRouting,
-} from './cloudfront-subdomain-router.js';
+} from './cloudfront/index.js';
 import * as ui from './ui.js';
 import { LwfConfig, DeployResult, PackageResult, DeploymentState } from './types.js';
 import { createPackage } from './packager.js';
@@ -329,80 +323,14 @@ export class Deployer {
    * Get CloudFront Origin Access Control (OAC) name for Lambda Function URLs.
    */
   getOacName(): string {
-    return 'lwf-lambda-oac';
+    return getCloudFrontOacName();
   }
 
   /**
    * Ensure a CloudFront Origin Access Control (OAC) for Lambda Function URLs exists.
    */
-  async ensureCloudFrontOac(cfClient?: CloudFrontClient): Promise<string> {
-    const cf = cfClient ?? new CloudFrontClient({});
-    const oacName = this.getOacName();
-
-    const findExistingOac = async (): Promise<string | undefined> => {
-      let marker: string | undefined = undefined;
-      do {
-        const listRes: ListOriginAccessControlsCommandOutput = await cf.send(
-          new ListOriginAccessControlsCommand(marker ? { Marker: marker } : {})
-        );
-        const items = listRes.OriginAccessControlList?.Items || [];
-        const match = items.find(
-          (item) =>
-            item.Name === oacName &&
-            item.OriginAccessControlOriginType === 'lambda'
-        );
-        if (match?.Id) {
-          return match.Id;
-        }
-        const conflicting = items.find((item) => item.Name === oacName);
-        if (conflicting) {
-          throw new Error(
-            `Origin Access Control '${oacName}' already exists with origin type '${conflicting.OriginAccessControlOriginType}' instead of 'lambda'.`
-          );
-        }
-        marker = listRes.OriginAccessControlList?.IsTruncated
-          ? listRes.OriginAccessControlList.NextMarker
-          : undefined;
-      } while (marker);
-      return undefined;
-    };
-
-    const existingId = await findExistingOac();
-    if (existingId) {
-      return existingId;
-    }
-
-    ui.info(`Creating CloudFront Origin Access Control: ${ui.colors.bold(oacName)}...`);
-    try {
-      const createRes = await cf.send(
-        new CreateOriginAccessControlCommand({
-          OriginAccessControlConfig: {
-            Name: oacName,
-            Description: 'Origin Access Control for Lambda Function URLs (managed by lwf)',
-            OriginAccessControlOriginType: 'lambda',
-            SigningBehavior: 'always',
-            SigningProtocol: 'sigv4',
-          },
-        })
-      );
-      const oacId = createRes.OriginAccessControl?.Id;
-      if (!oacId) {
-        throw new Error(`Failed to create CloudFront Origin Access Control '${oacName}'.`);
-      }
-      ui.success(`Created CloudFront Origin Access Control: ${ui.colors.dim(oacId)}`);
-      return oacId;
-    } catch (err: any) {
-      if (
-        err instanceof OriginAccessControlAlreadyExists ||
-        err.name === 'OriginAccessControlAlreadyExists'
-      ) {
-        const racedId = await findExistingOac();
-        if (racedId) {
-          return racedId;
-        }
-      }
-      throw err;
-    }
+  async ensureCloudFrontOac(cfClient?: Parameters<typeof ensureOac>[0]): Promise<string> {
+    return await ensureOac(cfClient);
   }
 
   /**
@@ -413,54 +341,12 @@ export class Deployer {
     endpointUrls: string[],
     resolvedOacId?: string
   ): Promise<void> {
-    const distId = distArn.split('/').pop() || distArn;
-    const cf = new CloudFrontClient({});
-    const oacId = resolvedOacId || (await this.ensureCloudFrontOac(cf));
-    const originId = `lwf-origin-${this.config.name}`;
-    const endpointDomains = new Set(
-      endpointUrls
-        .map((url) => url.replace(/^https?:\/\//, '').replace(/\/.*$/, ''))
-        .filter(Boolean)
-    );
-
-    const { DistributionConfig, ETag } = await cf.send(
-      new GetDistributionConfigCommand({ Id: distId })
-    );
-
-    if (!DistributionConfig) {
-      throw new Error(`Failed to retrieve configuration for CloudFront distribution ${distId}`);
-    }
-
-    const origins = DistributionConfig.Origins?.Items || [];
-    let matchedCount = 0;
-    let updatedCount = 0;
-
-    for (const origin of origins) {
-      if (origin.Id === originId || (origin.DomainName && endpointDomains.has(origin.DomainName))) {
-        matchedCount++;
-        if (!origin.OriginAccessControlId) {
-          origin.OriginAccessControlId = oacId;
-          updatedCount++;
-        }
-      }
-    }
-
-    if (updatedCount > 0) {
-      await cf.send(
-        new UpdateDistributionCommand({
-          Id: distId,
-          DistributionConfig,
-          IfMatch: ETag,
-        })
-      );
-      ui.success(
-        `Attached CloudFront OAC ${ui.colors.dim(oacId)} to ${updatedCount} origin(s) in distribution ${ui.colors.bold(distId)}.`
-      );
-    } else if (matchedCount === 0) {
-      ui.info(
-        `CloudFront OAC ${ui.colors.dim(oacId)} is ready. No existing origin in distribution ${ui.colors.bold(distId)} matched this function URL yet.`
-      );
-    }
+    await syncOac({
+      distArn,
+      functionName: this.config.name,
+      endpointUrls,
+      resolvedOacId,
+    });
   }
 
   /**
