@@ -470,19 +470,8 @@ export class Deployer {
     try {
       roleArn = await this.ensureExecutionRole();
     } catch (err: any) {
-      ui.warn(`IAM check skipped or credentials unavailable: ${err.message}`);
-      ui.info('Proceeding with fallback or local artifact verification...');
-      ui.step(4, 4, 'Finalizing deployment');
-      this.renderSuccessBox(endpoints, globalEndpoint, false);
-      return {
-        functionName: this.config.name,
-        revisions,
-        endpoints,
-        globalEndpoint,
-        packageSizeStr: packageRes.sizeStr,
-        sha256: packageRes.sha256,
-        isDryRun: false,
-      };
+      ui.error(`Failed to resolve IAM execution role: ${err.message}`);
+      throw err;
     }
 
     // 3. Deploy to each target region via AWS SDK

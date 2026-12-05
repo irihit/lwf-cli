@@ -28,6 +28,7 @@ import {
 import {
   IAMClient,
   GetRoleCommand,
+  CreateRoleCommand,
   DetachRolePolicyCommand,
   DeleteRoleCommand,
 } from '@aws-sdk/client-iam';
@@ -231,6 +232,115 @@ export default {
       await deployer.apply(false);
 
       assert.deepEqual(createdRoles, ['arn:aws:iam::123456789012:role/MyPreCreatedRole']);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('apply propagates IAM role lookup errors instead of reporting deployment success', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-role-lookup-err-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  regions: ['ap-northeast-1'],
+  lambda: {
+    FunctionName: 'iam-lookup-err-app',
+  },
+};
+`,
+        'utf-8',
+      );
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      t.mock.method(IAMClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof GetRoleCommand) {
+          const err: any = new Error('User is not authorized to perform: iam:GetRole');
+          err.name = 'AccessDenied';
+          throw err;
+        }
+        throw new Error(`Unexpected IAM command: ${cmd.constructor.name}`);
+      });
+
+      t.mock.method(LambdaClient.prototype, 'send', async (cmd: any) => {
+        throw new Error(`Lambda should not be called when IAM fails, got: ${cmd.constructor.name}`);
+      });
+
+      const logs: string[] = [];
+      t.mock.method(console, 'log', (...args: unknown[]) => {
+        logs.push(args.map(String).join(' '));
+      });
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      await assert.rejects(
+        async () => await deployer.apply(false),
+        /not authorized to perform: iam:GetRole/,
+      );
+      assert.equal(
+        logs.some((line) => line.includes('DEPLOYMENT SUCCESSFUL')),
+        false,
+        'DEPLOYMENT SUCCESSFUL must not be printed on IAM lookup failure',
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('apply propagates IAM role creation errors instead of reporting deployment success', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-role-create-err-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  regions: ['ap-northeast-1'],
+  lambda: {
+    FunctionName: 'iam-create-err-app',
+  },
+};
+`,
+        'utf-8',
+      );
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      t.mock.method(IAMClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof GetRoleCommand) {
+          const err: any = new Error('Role not found');
+          err.name = 'NoSuchEntityException';
+          throw err;
+        }
+        if (cmd instanceof CreateRoleCommand) {
+          const err: any = new Error('User is not authorized to perform: iam:CreateRole');
+          err.name = 'AccessDenied';
+          throw err;
+        }
+        throw new Error(`Unexpected IAM command: ${cmd.constructor.name}`);
+      });
+
+      t.mock.method(LambdaClient.prototype, 'send', async (cmd: any) => {
+        throw new Error(`Lambda should not be called when IAM fails, got: ${cmd.constructor.name}`);
+      });
+
+      const logs: string[] = [];
+      t.mock.method(console, 'log', (...args: unknown[]) => {
+        logs.push(args.map(String).join(' '));
+      });
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      await assert.rejects(
+        async () => await deployer.apply(false),
+        /not authorized to perform: iam:CreateRole/,
+      );
+      assert.equal(
+        logs.some((line) => line.includes('DEPLOYMENT SUCCESSFUL')),
+        false,
+        'DEPLOYMENT SUCCESSFUL must not be printed on IAM creation failure',
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
