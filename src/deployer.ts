@@ -5,7 +5,6 @@
  */
 
 import fs from 'node:fs';
-import path from 'node:path';
 import readline from 'node:readline';
 import {
   LambdaClient,
@@ -37,7 +36,13 @@ import {
   cleanupCloudFrontSubdomainRouting as cleanupSubdomainRouting,
 } from './cloudfront/index.js';
 import * as ui from './ui.js';
-import type { DeployResult, DeploymentState, LwfConfig, PackageResult } from './types.js';
+import type {
+  DeployResult,
+  FunctionStatusResult,
+  LwfConfig,
+  PackageResult,
+  RegionStatus,
+} from './types.js';
 import { createPackage } from './packager.js';
 
 export class Deployer {
@@ -467,7 +472,6 @@ export class Deployer {
     } catch (err: any) {
       ui.warn(`IAM check skipped or credentials unavailable: ${err.message}`);
       ui.info('Proceeding with fallback or local artifact verification...');
-      this.saveState(endpoints, globalEndpoint, packageRes, revisions);
       ui.step(4, 4, 'Finalizing deployment');
       this.renderSuccessBox(endpoints, globalEndpoint, false);
       return {
@@ -551,7 +555,6 @@ export class Deployer {
     } else {
       ui.step(4, 4, 'Finalizing endpoints and routing');
     }
-    this.saveState(endpoints, globalEndpoint, packageRes, revisions);
     this.renderSuccessBox(endpoints, globalEndpoint, false);
 
     return {
@@ -563,29 +566,6 @@ export class Deployer {
       sha256: packageRes.sha256,
       isDryRun: false,
     };
-  }
-
-  private saveState(
-    endpoints: Record<string, string>,
-    globalEndpoint: string | undefined,
-    packageRes: PackageResult,
-    revisions: Record<string, string>,
-  ): void {
-    const buildDir = path.join(this.config.rootDir, '.lwf');
-    if (!fs.existsSync(buildDir)) {
-      fs.mkdirSync(buildDir, { recursive: true });
-    }
-    const stateFile = path.join(buildDir, 'state.json');
-    const stateData: DeploymentState = {
-      name: this.config.name,
-      regions: this.config.regions,
-      endpoints,
-      globalEndpoint,
-      lastDeployed: new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC',
-      sha256: packageRes.sha256,
-      revisions,
-    };
-    fs.writeFileSync(stateFile, JSON.stringify(stateData, null, 2), 'utf-8');
   }
 
   private renderSuccessBox(
@@ -647,41 +627,114 @@ export class Deployer {
   }
 
   /**
-   * Display status of the deployed function.
+   * Query and display live status of the deployed function directly from AWS.
    */
-  status(): void {
-    ui.header('Function Status', `Function: ${this.config.name}`);
-    const stateFile = path.join(this.config.rootDir, '.lwf', 'state.json');
+  async status(): Promise<FunctionStatusResult> {
+    ui.header('Function Status (Live AWS)', `Function: ${this.config.name}`);
 
-    if (!fs.existsSync(stateFile)) {
-      ui.warn(`No local deployment state found for '${this.config.name}'.`);
-      ui.info("Run 'lwf apply' to deploy the function.");
-      return;
-    }
+    const regions: RegionStatus[] = [];
 
-    const state: DeploymentState = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
-    ui.table(
-      [
-        ['Function Name', ui.colors.bold(state.name || this.config.name)],
-        ['Deploy Engine', 'AWS SDK Direct'],
-        ['Last Deployed', state.lastDeployed || 'Unknown'],
-        ['Artifact Hash', `${(state.sha256 || '').slice(0, 16)}...`],
-        ['Target Regions', (state.regions || this.config.regions).join(', ')],
-      ],
-      'Overview',
-    );
+    for (const region of this.config.regions) {
+      const lambda = new LambdaClient({ region });
+      try {
+        const fnRes = await lambda.send(new GetFunctionCommand({ FunctionName: this.config.name }));
+        const cfg = fnRes.Configuration;
 
-    if (state.endpoints && Object.keys(state.endpoints).length > 0) {
-      console.log(`\n${ui.colors.bold('Active Regional Endpoints')}:`);
-      for (const [r, ep] of Object.entries(state.endpoints)) {
-        console.log(`  • ${ui.colors.cyan(r.padEnd(15))} : ${ui.colors.green(ep)}`);
+        let endpointUrl: string | undefined;
+        let authType: string | undefined;
+        try {
+          const urlRes = await lambda.send(
+            new GetFunctionUrlConfigCommand({ FunctionName: this.config.name }),
+          );
+          endpointUrl = urlRes.FunctionUrl || undefined;
+          authType = urlRes.AuthType || undefined;
+        } catch (urlErr: any) {
+          if (
+            !(
+              urlErr instanceof ResourceNotFoundException ||
+              urlErr.name === 'ResourceNotFoundException'
+            )
+          ) {
+            throw urlErr;
+          }
+        }
+
+        regions.push({
+          region,
+          deployed: true,
+          state: cfg?.State,
+          runtime: cfg?.Runtime,
+          lastModified: cfg?.LastModified,
+          codeSha256: cfg?.CodeSha256,
+          revisionId: cfg?.RevisionId,
+          endpointUrl,
+          authType,
+        });
+      } catch (err: any) {
+        if (err instanceof ResourceNotFoundException || err.name === 'ResourceNotFoundException') {
+          regions.push({ region, deployed: false });
+        } else {
+          throw err;
+        }
       }
     }
 
-    if (state.globalEndpoint) {
-      console.log(`\n${ui.colors.bold('Global Anycast Endpoint')}:`);
-      console.log(`  ★ ${ui.colors.green(state.globalEndpoint)}`);
+    const deployedRegions = regions.filter((r) => r.deployed);
+    const previewUrl = this.config.cloudfront?.subdomainRouting?.enabled
+      ? this.config.cloudfront.subdomainRouting.previewUrl
+      : undefined;
+
+    if (deployedRegions.length === 0) {
+      ui.warn(
+        `Function '${this.config.name}' is not deployed in region(s): ${this.config.regions.join(', ')}.`,
+      );
+      ui.info("Run 'lwf apply' to deploy the function.");
+      return {
+        functionName: this.config.name,
+        regions,
+        previewUrl,
+      };
     }
+
+    const overviewRows: Array<[string, string]> = [
+      ['Function Name', ui.colors.bold(this.config.name)],
+      ['Deploy Engine', 'AWS SDK Direct (Stateless)'],
+      ['Target Regions', this.config.regions.join(', ')],
+      ['Deployed Regions', `${deployedRegions.length}/${regions.length}`],
+    ];
+    if (previewUrl) {
+      overviewRows.push(['Preview URL', ui.colors.green(previewUrl)]);
+    }
+    ui.table(overviewRows, 'Overview');
+
+    console.log(`\n${ui.colors.bold('Regional Status')}:`);
+    for (const r of regions) {
+      if (!r.deployed) {
+        console.log(
+          `  • ${ui.colors.cyan(r.region.padEnd(15))} : ${ui.colors.yellow('Not deployed')}`,
+        );
+        continue;
+      }
+      const stateLabel = r.state || 'Active';
+      const epLabel = r.endpointUrl
+        ? ui.colors.green(r.endpointUrl)
+        : ui.colors.dim('No Function URL');
+      console.log(`  • ${ui.colors.cyan(r.region.padEnd(15))} : ${epLabel} (${stateLabel})`);
+      const meta: string[] = [];
+      if (r.runtime) meta.push(`Runtime: ${r.runtime}`);
+      if (r.authType) meta.push(`Auth: ${r.authType}`);
+      if (r.lastModified) meta.push(`Updated: ${r.lastModified}`);
+      if (r.codeSha256) meta.push(`SHA256: ${r.codeSha256.slice(0, 16)}...`);
+      if (meta.length > 0) {
+        console.log(`    ${ui.colors.dim(meta.join(' | '))}`);
+      }
+    }
+
+    return {
+      functionName: this.config.name,
+      regions,
+      previewUrl,
+    };
   }
 
   /**
@@ -761,11 +814,6 @@ export class Deployer {
           ui.warn(`Failed to delete IAM role: ${err.message}`);
         }
       }
-    }
-
-    const stateFile = path.join(this.config.rootDir, '.lwf', 'state.json');
-    if (fs.existsSync(stateFile)) {
-      fs.unlinkSync(stateFile);
     }
 
     ui.success(`Web Function '${this.config.name}' cleanup complete.`);

@@ -87,7 +87,7 @@ const COMMANDS: Record<string, CommandDef> = {
     run: async (values) => {
       const config = await resolveConfig(values);
       const deployer = new Deployer(config);
-      deployer.status();
+      await deployer.status();
     },
   },
 

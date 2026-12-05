@@ -200,12 +200,20 @@ export interface DeployResult {
   isDryRun: boolean;
 }
 
-export interface DeploymentState {
-  name: string;
-  regions: string[];
-  endpoints: Record<string, string>;
-  globalEndpoint?: string;
-  lastDeployed: string;
-  sha256: string;
-  revisions: Record<string, string>;
+export interface RegionStatus {
+  region: string;
+  deployed: boolean;
+  state?: string;
+  runtime?: string;
+  lastModified?: string;
+  codeSha256?: string;
+  revisionId?: string;
+  endpointUrl?: string;
+  authType?: string;
+}
+
+export interface FunctionStatusResult {
+  functionName: string;
+  regions: RegionStatus[];
+  previewUrl?: string;
 }

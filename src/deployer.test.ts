@@ -711,6 +711,180 @@ export default {
         1,
         'Expected a single reused CloudFrontKeyValueStoreClient instance',
       );
+      assert.equal(
+        fs.existsSync(path.join(tmpDir, '.lwf', 'state.json')),
+        false,
+        'Expected apply() not to write a local .lwf/state.json file',
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('status queries live AWS Lambda configuration and Function URL across regions without state file', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-status-live-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  regions: ['ap-northeast-1', 'us-east-1'],
+  lambda: {
+    FunctionName: 'status-live-app',
+  },
+  cloudfront: {
+    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+    SubdomainRouting: {
+      Domain: 'preview.example.com',
+    },
+  },
+};
+`,
+        'utf-8',
+      );
+
+      let getFunctionCalls = 0;
+      t.mock.method(LambdaClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof GetFunctionCommand) {
+          getFunctionCalls++;
+          assert.equal(cmd.input.FunctionName, 'status-live-app-pr-7');
+          if (getFunctionCalls === 1) {
+            return {
+              Configuration: {
+                State: 'Active',
+                Runtime: 'nodejs24.x',
+                LastModified: '2026-12-05T10:00:00.000+0000',
+                CodeSha256: 'abc123def4567890abc123def4567890',
+                RevisionId: 'rev-live-1',
+              },
+            };
+          }
+          const err: any = new Error('Function not found');
+          err.name = 'ResourceNotFoundException';
+          throw err;
+        }
+        if (cmd instanceof GetFunctionUrlConfigCommand) {
+          return {
+            FunctionUrl: 'https://live.lambda-url.ap-northeast-1.on.aws/',
+            AuthType: 'AWS_IAM',
+          };
+        }
+        throw new Error(`Unexpected Lambda command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath, { subdomain: 'pr-7' });
+      const deployer = new Deployer(config);
+      const res = await deployer.status();
+
+      assert.equal(res.functionName, 'status-live-app-pr-7');
+      assert.equal(res.previewUrl, 'https://pr-7.preview.example.com');
+      assert.equal(res.regions.length, 2);
+      assert.deepEqual(res.regions[0], {
+        region: 'ap-northeast-1',
+        deployed: true,
+        state: 'Active',
+        runtime: 'nodejs24.x',
+        lastModified: '2026-12-05T10:00:00.000+0000',
+        codeSha256: 'abc123def4567890abc123def4567890',
+        revisionId: 'rev-live-1',
+        endpointUrl: 'https://live.lambda-url.ap-northeast-1.on.aws/',
+        authType: 'AWS_IAM',
+      });
+      assert.deepEqual(res.regions[1], {
+        region: 'us-east-1',
+        deployed: false,
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('status handles undeployed functions and missing Function URL gracefully', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-status-missing-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  regions: ['ap-northeast-1'],
+  lambda: {
+    FunctionName: 'status-missing-app',
+  },
+};
+`,
+        'utf-8',
+      );
+
+      // Case 1: Function does not exist at all
+      t.mock.method(LambdaClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof GetFunctionCommand) {
+          const err: any = new Error('Not found');
+          err.name = 'ResourceNotFoundException';
+          throw err;
+        }
+        throw new Error(`Unexpected Lambda command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      const notDeployed = await deployer.status();
+      assert.deepEqual(notDeployed.regions, [{ region: 'ap-northeast-1', deployed: false }]);
+
+      // Case 2: Function exists, but Function URL config does not exist
+      t.mock.method(LambdaClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof GetFunctionCommand) {
+          return {
+            Configuration: {
+              State: 'Active',
+              Runtime: 'nodejs24.x',
+            },
+          };
+        }
+        if (cmd instanceof GetFunctionUrlConfigCommand) {
+          const err: any = new Error('URL not found');
+          err.name = 'ResourceNotFoundException';
+          throw err;
+        }
+        throw new Error(`Unexpected Lambda command: ${cmd.constructor.name}`);
+      });
+
+      const withoutUrl = await deployer.status();
+      assert.equal(withoutUrl.regions[0].deployed, true);
+      assert.equal(withoutUrl.regions[0].endpointUrl, undefined);
+      assert.equal(withoutUrl.regions[0].authType, undefined);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('status propagates unexpected AWS errors', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-status-err-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  regions: ['ap-northeast-1'],
+  lambda: {
+    FunctionName: 'status-err-app',
+  },
+};
+`,
+        'utf-8',
+      );
+
+      t.mock.method(LambdaClient.prototype, 'send', async () => {
+        const err: any = new Error('AccessDenied');
+        err.name = 'AccessDeniedException';
+        throw err;
+      });
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      await assert.rejects(async () => await deployer.status(), /AccessDenied/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
