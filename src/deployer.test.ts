@@ -214,142 +214,11 @@ export default {
     }
   });
 
-  test('syncCloudFrontSubdomainRouting creates Lambda OAC and attaches OriginAccessControlId when OAC is enabled by default', async (t) => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-oac-create-'));
-    try {
-      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
-      fs.writeFileSync(
-        cfgPath,
-        `
-export default {
-  regions: ['ap-northeast-1'],
-  lambda: {
-    FunctionName: 'oac-preview-app',
-  },
-  cloudfront: {
-    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-    SubdomainRouting: {
-      Domain: 'preview.example.com',
-    },
-  },
-};
-`,
-        'utf-8'
-      );
-      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
-
-      const sentCommands: any[] = [];
-      t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
-        sentCommands.push(cmd);
-        if (cmd instanceof ListOriginAccessControlsCommand) {
-          return {
-            OriginAccessControlList: {
-              IsTruncated: false,
-              Items: [],
-              Quantity: 0,
-            },
-          };
-        }
-        if (cmd instanceof CreateOriginAccessControlCommand) {
-          return {
-            OriginAccessControl: {
-              Id: 'EOACCREATED123',
-              OriginAccessControlConfig: cmd.input.OriginAccessControlConfig,
-            },
-          };
-        }
-        if (cmd instanceof GetDistributionConfigCommand) {
-          return {
-            ETag: 'ETAG-1',
-            DistributionConfig: {
-              Origins: { Quantity: 0, Items: [] },
-              DefaultCacheBehavior: {
-                FunctionAssociations: { Quantity: 0, Items: [] },
-              },
-            },
-          };
-        }
-        if (cmd instanceof DescribeCfFunctionCommand) {
-          return {
-            ETag: 'FN-ETAG-1',
-            FunctionSummary: {
-              FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
-              },
-            },
-          };
-        }
-        if (cmd instanceof UpdateCfFunctionCommand) {
-          return {
-            ETag: 'FN-ETAG-2',
-            FunctionSummary: {
-              FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
-              },
-            },
-          };
-        }
-        if (cmd instanceof PublishCfFunctionCommand) {
-          return {};
-        }
-        if (cmd instanceof UpdateDistributionCommand) {
-          return {};
-        }
-        throw new Error(`Unexpected CloudFront command: ${cmd.constructor.name}`);
-      });
-
-      const config = await loadConfig(cfgPath, { subdomain: '42' });
-      const deployer = new Deployer(config);
-      await deployer.syncCloudFrontSubdomainRouting(
-        'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-        'https://abc123.lambda-url.ap-northeast-1.on.aws/'
-      );
-
-      const createOacCmd = sentCommands.find(
-        (c) => c instanceof CreateOriginAccessControlCommand
-      ) as CreateOriginAccessControlCommand | undefined;
-      assert.ok(createOacCmd, 'Expected CreateOriginAccessControlCommand to be called');
-      assert.equal(createOacCmd.input.OriginAccessControlConfig?.Name, 'lwf-lambda-oac');
-      assert.equal(createOacCmd.input.OriginAccessControlConfig?.OriginAccessControlOriginType, 'lambda');
-      assert.equal(createOacCmd.input.OriginAccessControlConfig?.SigningBehavior, 'always');
-      assert.equal(createOacCmd.input.OriginAccessControlConfig?.SigningProtocol, 'sigv4');
-
-      const updateDistCmd = sentCommands.find(
-        (c) => c instanceof UpdateDistributionCommand
-      ) as UpdateDistributionCommand | undefined;
-      assert.ok(updateDistCmd, 'Expected UpdateDistributionCommand to be called');
-      const origin = updateDistCmd.input.DistributionConfig?.Origins?.Items?.find(
-        (o) => o.Id === 'lwf-origin-oac-preview-app-42'
-      );
-      assert.ok(origin, 'Expected origin to be added to distribution');
-      assert.equal(origin.OriginAccessControlId, 'EOACCREATED123');
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  test('syncCloudFrontSubdomainRouting reuses existing Lambda OAC across paginated ListOriginAccessControls results', async (t) => {
+  test('ensureCloudFrontOac reuses existing Lambda OAC across paginated ListOriginAccessControls results', async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-oac-reuse-'));
     try {
       const cfgPath = path.join(tmpDir, 'lwf.config.ts');
-      fs.writeFileSync(
-        cfgPath,
-        `
-export default {
-  regions: ['ap-northeast-1'],
-  lambda: {
-    FunctionName: 'oac-reuse-app',
-  },
-  cloudfront: {
-    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-    SubdomainRouting: {
-      Domain: 'preview.example.com',
-    },
-  },
-};
-`,
-        'utf-8'
-      );
+      fs.writeFileSync(cfgPath, `export default { lambda: { FunctionName: 'oac-reuse-app' } };`, 'utf-8');
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
       const sentCommands: any[] = [];
@@ -390,71 +259,120 @@ export default {
             },
           };
         }
-        if (cmd instanceof GetDistributionConfigCommand) {
-          return {
-            ETag: 'ETAG-1',
-            DistributionConfig: {
-              Origins: { Quantity: 0, Items: [] },
-              DefaultCacheBehavior: {
-                FunctionAssociations: { Quantity: 0, Items: [] },
-              },
-            },
-          };
-        }
-        if (cmd instanceof DescribeCfFunctionCommand) {
-          return {
-            ETag: 'FN-ETAG-1',
-            FunctionSummary: {
-              FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
-              },
-            },
-          };
-        }
-        if (cmd instanceof UpdateCfFunctionCommand) {
-          return {
-            ETag: 'FN-ETAG-2',
-            FunctionSummary: {
-              FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
-              },
-            },
-          };
-        }
-        if (cmd instanceof PublishCfFunctionCommand || cmd instanceof UpdateDistributionCommand) {
-          return {};
-        }
         throw new Error(`Unexpected CloudFront command: ${cmd.constructor.name}`);
       });
 
-      const config = await loadConfig(cfgPath, { subdomain: '7' });
+      const config = await loadConfig(cfgPath);
       const deployer = new Deployer(config);
-      await deployer.syncCloudFrontSubdomainRouting(
-        'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-        'https://xyz789.lambda-url.ap-northeast-1.on.aws/'
-      );
-
+      const oacId = await deployer.ensureCloudFrontOac();
+      assert.equal(oacId, 'EOACEXISTING999');
       assert.equal(
         sentCommands.some((c) => c instanceof CreateOriginAccessControlCommand),
         false,
         'Should reuse existing OAC without calling CreateOriginAccessControlCommand'
       );
-
-      const updateDistCmd = sentCommands.find(
-        (c) => c instanceof UpdateDistributionCommand
-      ) as UpdateDistributionCommand | undefined;
-      assert.ok(updateDistCmd);
-      const origin = updateDistCmd.input.DistributionConfig?.Origins?.Items?.find(
-        (o) => o.Id === 'lwf-origin-oac-reuse-app-7'
-      );
-      assert.equal(origin?.OriginAccessControlId, 'EOACEXISTING999');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
-  test('syncCloudFrontSubdomainRouting does not attach OAC when OAC is false', async (t) => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-no-oac-'));
+  test('buildSubdomainRouterFunctionCode routes KVS hits via cf.updateRequestOrigin and falls back on miss', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-router-js-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(cfgPath, `export default { lambda: { FunctionName: 'router-js-app' } };`, 'utf-8');
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      const code = deployer.buildSubdomainRouterFunctionCode();
+
+      assert.equal(code.startsWith("import cf from 'cloudfront';"), true);
+
+      // Evaluate generated handler with a mocked CloudFront Functions 2.0 `cf` module
+      const bodyWithoutImport = code.replace(/^import cf from 'cloudfront';\s*/, '');
+      const createHandler = new Function('cf', `${bodyWithoutImport}\nreturn handler;`);
+
+      const kvsData = new Map<string, string>([
+        ['42', JSON.stringify({ domain: 'abc.lambda-url.ap-northeast-1.on.aws', oac: true, timeout: 30 })],
+        ['no-oac', JSON.stringify({ domain: 'pub.lambda-url.ap-northeast-1.on.aws', oac: false, timeout: 15 })],
+        ['plain', 'plain.lambda-url.ap-northeast-1.on.aws'],
+      ]);
+
+      let lastOriginUpdate: any = null;
+      const mockCf = {
+        kvs: () => ({
+          get: async (key: string) => {
+            if (!kvsData.has(key)) {
+              const err: any = new Error('KeyNotFound');
+              err.name = 'KeyNotFound';
+              throw err;
+            }
+            return kvsData.get(key);
+          },
+        }),
+        updateRequestOrigin: (opts: any) => {
+          lastOriginUpdate = opts;
+        },
+      };
+
+      const handler = createHandler(mockCf);
+
+      // 1. OAC enabled JSON entry
+      const req1 = { headers: { host: { value: '42.preview.example.com' } } };
+      const res1 = await handler({ request: req1 });
+      assert.equal(res1, req1);
+      assert.deepEqual(lastOriginUpdate, {
+        domainName: 'abc.lambda-url.ap-northeast-1.on.aws',
+        customOriginConfig: {
+          port: 443,
+          protocol: 'https',
+          sslProtocols: ['TLSv1.2'],
+        },
+        timeouts: {
+          readTimeout: 30,
+          keepAliveTimeout: 5,
+        },
+        customHeaders: {
+          'x-lwf-routed-subdomain': '42',
+        },
+        originAccessControlConfig: {
+          enabled: true,
+          signingBehavior: 'always',
+          signingProtocol: 'sigv4',
+          originType: 'lambda',
+        },
+      });
+
+      // 2. OAC disabled JSON entry
+      lastOriginUpdate = null;
+      const req2 = { headers: { host: { value: 'no-oac.preview.example.com' } } };
+      await handler({ request: req2 });
+      assert.equal(lastOriginUpdate?.domainName, 'pub.lambda-url.ap-northeast-1.on.aws');
+      assert.deepEqual(lastOriginUpdate?.originAccessControlConfig, { enabled: false });
+      assert.equal(lastOriginUpdate?.timeouts?.readTimeout, 15);
+
+      // 3. Plain domain string entry (defaults OAC to enabled)
+      lastOriginUpdate = null;
+      const req3 = { headers: { host: { value: 'plain.preview.example.com' } } };
+      await handler({ request: req3 });
+      assert.equal(lastOriginUpdate?.domainName, 'plain.lambda-url.ap-northeast-1.on.aws');
+      assert.equal(lastOriginUpdate?.originAccessControlConfig?.enabled, true);
+      assert.equal(lastOriginUpdate?.originAccessControlConfig?.originType, 'lambda');
+
+      // 4. KVS miss falls back to default origin without calling updateRequestOrigin
+      lastOriginUpdate = null;
+      const req4 = { headers: { host: { value: 'unknown.preview.example.com' } } };
+      const res4 = await handler({ request: req4 });
+      assert.equal(res4, req4);
+      assert.equal(lastOriginUpdate, null);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('syncCloudFrontSubdomainRouting auto-provisions KVS and router function without mutating Origins', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-kvs-first-'));
     try {
       const cfgPath = path.join(tmpDir, 'lwf.config.ts');
       fs.writeFileSync(
@@ -463,11 +381,11 @@ export default {
 export default {
   regions: ['ap-northeast-1'],
   lambda: {
-    FunctionName: 'no-oac-app',
+    FunctionName: 'kvs-preview-app',
+    Timeout: 45,
   },
   cloudfront: {
     DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-    OAC: false,
     SubdomainRouting: {
       Domain: 'preview.example.com',
     },
@@ -478,69 +396,426 @@ export default {
       );
       fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
 
-      const sentCommands: any[] = [];
+      const kvsArn = 'arn:aws:cloudfront::123456789012:key-value-store/kvs-first-id';
+      const fnArn = 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj';
+      const originalOrigins = [{ Id: 'tf-s3-origin', DomainName: 'my-bucket.s3.amazonaws.com' }];
+
+      const cfCommands: any[] = [];
       t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
-        sentCommands.push(cmd);
+        cfCommands.push(cmd);
+        if (cmd instanceof DescribeCfKvsCommand) {
+          const err: any = new Error('Not found');
+          err.name = 'EntityNotFound';
+          throw err;
+        }
+        if (cmd instanceof CreateKeyValueStoreCommand) {
+          return {
+            ETag: 'KVS-ETAG-1',
+            KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' },
+          };
+        }
+        if (cmd instanceof DescribeCfFunctionCommand) {
+          const err: any = new Error('Not found');
+          err.name = 'NoSuchFunctionExists';
+          throw err;
+        }
+        if (cmd instanceof CreateCfFunctionCommand) {
+          assert.equal(cmd.input.FunctionConfig?.Runtime, 'cloudfront-js-2.0');
+          assert.deepEqual(cmd.input.FunctionConfig?.KeyValueStoreAssociations, {
+            Quantity: 1,
+            Items: [{ KeyValueStoreARN: kvsArn }],
+          });
+          return {
+            ETag: 'FN-ETAG-1',
+            FunctionSummary: { FunctionMetadata: { FunctionARN: fnArn } },
+          };
+        }
+        if (cmd instanceof PublishCfFunctionCommand) {
+          return {
+            FunctionSummary: { FunctionMetadata: { FunctionARN: fnArn } },
+          };
+        }
         if (cmd instanceof GetDistributionConfigCommand) {
           return {
-            ETag: 'ETAG-1',
+            ETag: 'DIST-ETAG-1',
             DistributionConfig: {
-              Origins: { Quantity: 0, Items: [] },
+              Origins: { Quantity: 1, Items: originalOrigins.map((o) => ({ ...o })) },
               DefaultCacheBehavior: {
                 FunctionAssociations: { Quantity: 0, Items: [] },
               },
             },
           };
         }
-        if (cmd instanceof DescribeCfFunctionCommand) {
-          return {
-            ETag: 'FN-ETAG-1',
-            FunctionSummary: {
-              FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
-              },
-            },
-          };
-        }
-        if (cmd instanceof UpdateCfFunctionCommand) {
-          return {
-            ETag: 'FN-ETAG-2',
-            FunctionSummary: {
-              FunctionMetadata: {
-                FunctionARN: 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj',
-              },
-            },
-          };
-        }
-        if (cmd instanceof PublishCfFunctionCommand || cmd instanceof UpdateDistributionCommand) {
+        if (cmd instanceof UpdateDistributionCommand) {
           return {};
         }
         throw new Error(`Unexpected CloudFront command: ${cmd.constructor.name}`);
       });
 
-      const config = await loadConfig(cfgPath, { subdomain: '3' });
+      const kvsCommands: any[] = [];
+      t.mock.method(CloudFrontKeyValueStoreClient.prototype, 'send', async (cmd: any) => {
+        kvsCommands.push(cmd);
+        if (cmd instanceof DescribeKvsDataCommand) {
+          return { ETag: 'DATA-ETAG-1' };
+        }
+        if (cmd instanceof PutKeyCommand) {
+          return { ETag: 'DATA-ETAG-2' };
+        }
+        throw new Error(`Unexpected KVS command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath, { subdomain: '42' });
       const deployer = new Deployer(config);
       await deployer.syncCloudFrontSubdomainRouting(
         'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
-        'https://public.lambda-url.ap-northeast-1.on.aws/'
+        'https://abc123.lambda-url.ap-northeast-1.on.aws/'
       );
 
-      assert.equal(
-        sentCommands.some((c) => c instanceof ListOriginAccessControlsCommand),
-        false
-      );
-      assert.equal(
-        sentCommands.some((c) => c instanceof CreateOriginAccessControlCommand),
-        false
-      );
-      const updateDistCmd = sentCommands.find(
+      // Must NOT create OAC resources or mutate Origins
+      assert.equal(cfCommands.some((c) => c instanceof CreateOriginAccessControlCommand), false);
+      const updateDistCmd = cfCommands.find(
         (c) => c instanceof UpdateDistributionCommand
       ) as UpdateDistributionCommand | undefined;
-      assert.ok(updateDistCmd);
-      const origin = updateDistCmd.input.DistributionConfig?.Origins?.Items?.find(
-        (o) => o.Id === 'lwf-origin-no-oac-app-3'
+      assert.ok(updateDistCmd, 'Expected UpdateDistributionCommand on first-time function attach');
+      assert.deepEqual(updateDistCmd.input.DistributionConfig?.Origins?.Items, originalOrigins);
+      assert.deepEqual(
+        updateDistCmd.input.DistributionConfig?.DefaultCacheBehavior?.FunctionAssociations,
+        {
+          Quantity: 1,
+          Items: [{ EventType: 'viewer-request', FunctionARN: fnArn }],
+        }
       );
-      assert.equal(origin?.OriginAccessControlId, '');
+
+      // Must write route entry to KVS
+      const putCmd = kvsCommands.find((c) => c instanceof PutKeyCommand) as PutKeyCommand | undefined;
+      assert.ok(putCmd);
+      assert.equal(putCmd.input.KvsARN, kvsArn);
+      assert.equal(putCmd.input.Key, '42');
+      assert.deepEqual(JSON.parse(putCmd.input.Value || '{}'), {
+        domain: 'abc123.lambda-url.ap-northeast-1.on.aws',
+        oac: true,
+        timeout: 45,
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('syncCloudFrontSubdomainRouting skips UpdateDistribution and UpdateFunction when already configured', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-kvs-idemp-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  regions: ['ap-northeast-1'],
+  lambda: { FunctionName: 'kvs-idemp-app' },
+  cloudfront: {
+    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+    SubdomainRouting: { Domain: 'preview.example.com' },
+  },
+};
+`,
+        'utf-8'
+      );
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const config = await loadConfig(cfgPath, { subdomain: '43' });
+      const deployer = new Deployer(config);
+      const expectedCode = Buffer.from(deployer.buildSubdomainRouterFunctionCode());
+      const kvsArn = 'arn:aws:cloudfront::123456789012:key-value-store/kvs-existing-id';
+      const fnArn = 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj';
+
+      const cfCommands: any[] = [];
+      t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
+        cfCommands.push(cmd);
+        if (cmd instanceof DescribeCfKvsCommand) {
+          return { ETag: 'KVS-E1', KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' } };
+        }
+        if (cmd instanceof DescribeCfFunctionCommand) {
+          return {
+            ETag: 'FN-E1',
+            FunctionSummary: {
+              FunctionConfig: {
+                Runtime: 'cloudfront-js-2.0',
+                KeyValueStoreAssociations: { Quantity: 1, Items: [{ KeyValueStoreARN: kvsArn }] },
+              },
+              FunctionMetadata: { FunctionARN: fnArn },
+            },
+          };
+        }
+        if (cmd instanceof GetCfFunctionCommand) {
+          return { FunctionCode: expectedCode };
+        }
+        if (cmd instanceof GetDistributionConfigCommand) {
+          return {
+            ETag: 'DIST-E1',
+            DistributionConfig: {
+              Origins: { Quantity: 1, Items: [{ Id: 'tf-origin', DomainName: 'example.com' }] },
+              DefaultCacheBehavior: {
+                FunctionAssociations: {
+                  Quantity: 1,
+                  Items: [{ EventType: 'viewer-request', FunctionARN: fnArn }],
+                },
+              },
+            },
+          };
+        }
+        throw new Error(`Unexpected CloudFront command: ${cmd.constructor.name}`);
+      });
+
+      const kvsCommands: any[] = [];
+      t.mock.method(CloudFrontKeyValueStoreClient.prototype, 'send', async (cmd: any) => {
+        kvsCommands.push(cmd);
+        if (cmd instanceof DescribeKvsDataCommand) return { ETag: 'D-E1' };
+        if (cmd instanceof PutKeyCommand) return { ETag: 'D-E2' };
+        throw new Error(`Unexpected KVS command: ${cmd.constructor.name}`);
+      });
+
+      await deployer.syncCloudFrontSubdomainRouting(
+        'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+        'https://second.lambda-url.ap-northeast-1.on.aws/'
+      );
+
+      assert.equal(cfCommands.some((c) => c instanceof UpdateDistributionCommand), false);
+      assert.equal(cfCommands.some((c) => c instanceof UpdateCfFunctionCommand), false);
+      assert.equal(cfCommands.some((c) => c instanceof PublishCfFunctionCommand), false);
+      assert.equal(kvsCommands.some((c) => c instanceof PutKeyCommand), true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('syncCloudFrontSubdomainRouting rejects when a different viewer-request function is already attached', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-kvs-conflict-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  regions: ['ap-northeast-1'],
+  lambda: { FunctionName: 'kvs-conflict-app' },
+  cloudfront: {
+    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+    SubdomainRouting: { Domain: 'preview.example.com' },
+  },
+};
+`,
+        'utf-8'
+      );
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const config = await loadConfig(cfgPath, { subdomain: '44' });
+      const deployer = new Deployer(config);
+      const expectedCode = Buffer.from(deployer.buildSubdomainRouterFunctionCode());
+      const kvsArn = 'arn:aws:cloudfront::123456789012:key-value-store/kvs-c-id';
+      const fnArn = 'arn:aws:cloudfront::123456789012:function/lwf-subdomain-router-e1pdk09eskhj';
+
+      const cfCommands: any[] = [];
+      t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
+        cfCommands.push(cmd);
+        if (cmd instanceof DescribeCfKvsCommand) {
+          return { ETag: 'KVS-E1', KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' } };
+        }
+        if (cmd instanceof DescribeCfFunctionCommand) {
+          return {
+            ETag: 'FN-E1',
+            FunctionSummary: {
+              FunctionConfig: {
+                Runtime: 'cloudfront-js-2.0',
+                KeyValueStoreAssociations: { Quantity: 1, Items: [{ KeyValueStoreARN: kvsArn }] },
+              },
+              FunctionMetadata: { FunctionARN: fnArn },
+            },
+          };
+        }
+        if (cmd instanceof GetCfFunctionCommand) {
+          return { FunctionCode: expectedCode };
+        }
+        if (cmd instanceof GetDistributionConfigCommand) {
+          return {
+            ETag: 'DIST-E1',
+            DistributionConfig: {
+              Origins: { Quantity: 1, Items: [{ Id: 'tf-origin', DomainName: 'example.com' }] },
+              DefaultCacheBehavior: {
+                FunctionAssociations: {
+                  Quantity: 1,
+                  Items: [
+                    {
+                      EventType: 'viewer-request',
+                      FunctionARN: 'arn:aws:cloudfront::123456789012:function/existing-auth-fn',
+                    },
+                  ],
+                },
+              },
+            },
+          };
+        }
+        throw new Error(`Unexpected CloudFront command: ${cmd.constructor.name}`);
+      });
+
+      await assert.rejects(
+        async () =>
+          await deployer.syncCloudFrontSubdomainRouting(
+            'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+            'https://c.lambda-url.ap-northeast-1.on.aws/'
+          ),
+        /KeyValueStoreArn/
+      );
+      assert.equal(cfCommands.some((c) => c instanceof UpdateDistributionCommand), false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('syncCloudFrontSubdomainRouting only updates KVS when KeyValueStoreArn is explicitly configured', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-kvs-explicit-'));
+    try {
+      const explicitKvsArn = 'arn:aws:cloudfront::123456789012:key-value-store/tf-managed-kvs';
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  regions: ['ap-northeast-1'],
+  lambda: { FunctionName: 'kvs-explicit-app' },
+  cloudfront: {
+    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+    OAC: false,
+    SubdomainRouting: {
+      Domain: 'preview.example.com',
+      KeyValueStoreArn: '${explicitKvsArn}',
+    },
+  },
+};
+`,
+        'utf-8'
+      );
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
+        throw new Error(`CloudFront control plane should not be called, got: ${cmd.constructor.name}`);
+      });
+
+      const kvsCommands: any[] = [];
+      t.mock.method(CloudFrontKeyValueStoreClient.prototype, 'send', async (cmd: any) => {
+        kvsCommands.push(cmd);
+        if (cmd instanceof DescribeKvsDataCommand) return { ETag: 'TF-ETAG-1' };
+        if (cmd instanceof PutKeyCommand) return { ETag: 'TF-ETAG-2' };
+        throw new Error(`Unexpected KVS command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath, { subdomain: 'feat-auth' });
+      const deployer = new Deployer(config);
+      await deployer.syncCloudFrontSubdomainRouting(
+        'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+        'https://explicit.lambda-url.ap-northeast-1.on.aws/'
+      );
+
+      const putCmd = kvsCommands.find((c) => c instanceof PutKeyCommand) as PutKeyCommand | undefined;
+      assert.ok(putCmd);
+      assert.equal(putCmd.input.KvsARN, explicitKvsArn);
+      assert.equal(putCmd.input.Key, 'feat-auth');
+      assert.deepEqual(JSON.parse(putCmd.input.Value || '{}'), {
+        domain: 'explicit.lambda-url.ap-northeast-1.on.aws',
+        oac: false,
+        timeout: 30,
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('cleanupCloudFrontSubdomainRouting deletes KVS key without touching CloudFront Distribution', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-kvs-cleanup-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  regions: ['ap-northeast-1'],
+  lambda: { FunctionName: 'kvs-clean-app' },
+  cloudfront: {
+    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+    SubdomainRouting: { Domain: 'preview.example.com' },
+  },
+};
+`,
+        'utf-8'
+      );
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const kvsArn = 'arn:aws:cloudfront::123456789012:key-value-store/kvs-clean-id';
+      const cfCommands: any[] = [];
+      t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
+        cfCommands.push(cmd);
+        if (cmd instanceof DescribeCfKvsCommand) {
+          return { ETag: 'KVS-E', KeyValueStore: { Name: cmd.input.Name, ARN: kvsArn, Status: 'READY' } };
+        }
+        throw new Error(`Unexpected CloudFront command during cleanup: ${cmd.constructor.name}`);
+      });
+
+      const deletedKeys: string[] = [];
+      t.mock.method(CloudFrontKeyValueStoreClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof DescribeKvsDataCommand) return { ETag: 'DEL-E1' };
+        if (cmd instanceof DeleteKeyCommand) {
+          deletedKeys.push(cmd.input.Key || '');
+          return { ETag: 'DEL-E2' };
+        }
+        throw new Error(`Unexpected KVS command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath, { subdomain: '42' });
+      const deployer = new Deployer(config);
+      await deployer.cleanupCloudFrontSubdomainRouting(
+        'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT'
+      );
+
+      assert.deepEqual(deletedKeys, ['42']);
+      assert.equal(cfCommands.some((c) => c instanceof GetDistributionConfigCommand), false);
+      assert.equal(cfCommands.some((c) => c instanceof UpdateDistributionCommand), false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('cleanupCloudFrontSubdomainRouting succeeds gracefully when KVS does not exist', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-kvs-clean-missing-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  regions: ['ap-northeast-1'],
+  lambda: { FunctionName: 'kvs-missing-app' },
+  cloudfront: {
+    DistributionArn: 'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT',
+    SubdomainRouting: { Domain: 'preview.example.com' },
+  },
+};
+`,
+        'utf-8'
+      );
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      t.mock.method(CloudFrontClient.prototype, 'send', async (cmd: any) => {
+        if (cmd instanceof DescribeCfKvsCommand) {
+          const err: any = new Error('Entity not found');
+          err.name = 'EntityNotFound';
+          throw err;
+        }
+        throw new Error(`Unexpected CloudFront command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath, { subdomain: '42' });
+      const deployer = new Deployer(config);
+      await deployer.cleanupCloudFrontSubdomainRouting(
+        'arn:aws:cloudfront::123456789012:distribution/E1PDK09ESKHJWT'
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

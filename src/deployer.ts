@@ -626,191 +626,299 @@ export class Deployer {
   }
 
   /**
-   * Sync CloudFront Origin and Subdomain Routing Behavior / Function.
+   * Build static CloudFront Functions 2.0 router code using KeyValueStore and cf.updateRequestOrigin().
    */
-  async syncCloudFrontSubdomainRouting(
-    distArn: string,
-    endpointUrl: string,
-    resolvedOacId?: string
-  ): Promise<void> {
-    const distId = distArn.split('/').pop() || distArn;
-    const cf = new CloudFrontClient({});
-    const domainName = endpointUrl
-      .replace(/^https?:\/\//, '')
-      .replace(/\/.*$/, '');
-    const originId = `lwf-origin-${this.config.name}`;
-    const subdomain =
-      this.config.cloudfront?.subdomainRouting?.subdomain || 'preview';
-    const useCloudFrontOac = this.config.cloudfront?.oac ?? false;
-    const oacId = useCloudFrontOac
-      ? resolvedOacId || (await this.ensureCloudFrontOac(cf))
-      : '';
+  buildSubdomainRouterFunctionCode(): string {
+    return `import cf from 'cloudfront';
 
-    ui.info(`Updating CloudFront distribution ${ui.colors.bold(distId)} with origin '${originId}'...`);
+const kvsHandle = cf.kvs();
 
-    const { DistributionConfig, ETag } = await cf.send(
-      new GetDistributionConfigCommand({ Id: distId })
-    );
-
-    if (!DistributionConfig) {
-      throw new Error(`Failed to retrieve configuration for CloudFront distribution ${distId}`);
-    }
-
-    // 1. Ensure Origin exists
-    const origins = DistributionConfig.Origins?.Items || [];
-    const existingOriginIndex = origins.findIndex((o) => o.Id === originId);
-    const newOrigin = {
-      Id: originId,
-      DomainName: domainName,
-      OriginAccessControlId: oacId,
-      CustomOriginConfig: {
-        HTTPPort: 80,
-        HTTPSPort: 443,
-        OriginProtocolPolicy: 'https-only',
-        OriginSslProtocols: {
-          Quantity: 1,
-          Items: ['TLSv1.2'],
-        },
-        OriginReadTimeout: Math.min(this.config.timeout, 60),
-        OriginKeepaliveTimeout: 5,
-      },
-      OriginHeaders: {
-        Quantity: 1,
-        Items: [
-          {
-            HeaderName: 'x-lwf-routed-subdomain',
-            HeaderValue: subdomain,
-          },
-        ],
-      },
-    };
-
-    if (existingOriginIndex >= 0) {
-      origins[existingOriginIndex] = newOrigin as any;
-    } else {
-      origins.push(newOrigin as any);
-    }
-
-    DistributionConfig.Origins = {
-      Quantity: origins.length,
-      Items: origins,
-    };
-
-    // 2. Setup Subdomain Routing CloudFront Function
-    const fnName = `lwf-subdomain-router-${distId.slice(0, 12).toLowerCase()}`;
-    const fnCode = Buffer.from(`import cf from 'cloudfront';
-
-function handler(event) {
+async function handler(event) {
   var request = event.request;
   var host = request.headers.host ? request.headers.host.value : '';
   var sub = host.split('.')[0];
-  if (sub === '${subdomain}') {
-    cf.selectRequestOriginById('${originId}');
+  if (!sub) {
+    return request;
   }
+
+  var raw;
+  try {
+    raw = await kvsHandle.get(sub);
+  } catch (e) {
+    return request;
+  }
+  if (!raw) {
+    return request;
+  }
+
+  var domain = '';
+  var oac = true;
+  var timeout = 30;
+  try {
+    var parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.domain) {
+      domain = parsed.domain;
+      if (typeof parsed.oac === 'boolean') {
+        oac = parsed.oac;
+      }
+      if (typeof parsed.timeout === 'number' && parsed.timeout >= 1 && parsed.timeout <= 120) {
+        timeout = parsed.timeout;
+      }
+    } else if (typeof parsed === 'string') {
+      domain = parsed;
+    }
+  } catch (e) {
+    domain = raw;
+  }
+
+  if (!domain) {
+    return request;
+  }
+
+  cf.updateRequestOrigin({
+    domainName: domain,
+    customOriginConfig: {
+      port: 443,
+      protocol: 'https',
+      sslProtocols: ['TLSv1.2'],
+    },
+    timeouts: {
+      readTimeout: timeout,
+      keepAliveTimeout: 5,
+    },
+    customHeaders: {
+      'x-lwf-routed-subdomain': sub,
+    },
+    originAccessControlConfig: oac
+      ? {
+          enabled: true,
+          signingBehavior: 'always',
+          signingProtocol: 'sigv4',
+          originType: 'lambda',
+        }
+      : {
+          enabled: false,
+        },
+  });
+
   return request;
-}`);
+}`;
+  }
+
+  /**
+   * Sync CloudFront Subdomain Routing using KeyValueStore + cf.updateRequestOrigin().
+   * Never mutates DistributionConfig.Origins.
+   */
+  async syncCloudFrontSubdomainRouting(
+    distArn: string,
+    endpointUrl: string
+  ): Promise<void> {
+    const distId = distArn.split('/').pop() || distArn;
+    const domainName = endpointUrl
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '');
+    const subdomain =
+      this.config.cloudfront?.subdomainRouting?.subdomain || 'preview';
+    const useCloudFrontOac = this.config.cloudfront?.oac ?? false;
+    const timeout = Math.min(this.config.timeout, 60);
+    const configuredKvsArn = this.config.cloudfront?.subdomainRouting?.keyValueStoreArn;
+
+    // Explicit KVS mode: never touch CloudFront Distribution or CloudFront Function
+    if (configuredKvsArn) {
+      ui.info(
+        `Updating CloudFront KeyValueStore route for ${ui.colors.cyan(subdomain)} -> ${ui.colors.dim(domainName)}...`
+      );
+      await this.upsertSubdomainRouteInKvs(configuredKvsArn, subdomain, {
+        domain: domainName,
+        oac: useCloudFrontOac,
+        timeout,
+      });
+      ui.success(
+        `CloudFront KeyValueStore updated with routing for ${ui.colors.cyan(subdomain)}!`
+      );
+      return;
+    }
+
+    const cf = new CloudFrontClient({});
+
+    // 1. Ensure CloudFront KeyValueStore exists and is READY
+    const kvsArn = await this.ensureCloudFrontKvs(distId, cf);
+
+    // 2. Ensure static Subdomain Routing CloudFront Function exists and is linked to KVS
+    const fnName = `lwf-subdomain-router-${distId.slice(0, 12).toLowerCase()}`;
+    const fnCodeStr = this.buildSubdomainRouterFunctionCode();
+    const fnCode = Buffer.from(fnCodeStr);
+    const desiredFnConfig = {
+      Comment: 'Dynamic Subdomain Routing managed by lwf (KVS + updateRequestOrigin)',
+      Runtime: 'cloudfront-js-2.0' as const,
+      KeyValueStoreAssociations: {
+        Quantity: 1,
+        Items: [{ KeyValueStoreARN: kvsArn }],
+      },
+    };
 
     let functionArn = '';
     try {
       const desc = await cf.send(new DescribeCfFunctionCommand({ Name: fnName }));
       functionArn = desc.FunctionSummary?.FunctionMetadata?.FunctionARN || '';
-      const updateRes = await cf.send(
-        new UpdateCfFunctionCommand({
-          Name: fnName,
-          IfMatch: desc.ETag,
-          FunctionConfig: {
-            Comment: 'Dynamic Subdomain Routing managed by lwf',
-            Runtime: 'cloudfront-js-2.0',
-          },
-          FunctionCode: fnCode,
-        })
+      const existingConfig = desc.FunctionSummary?.FunctionConfig;
+      const runtimeMatches = existingConfig?.Runtime === 'cloudfront-js-2.0';
+      const kvsMatches = (existingConfig?.KeyValueStoreAssociations?.Items || []).some(
+        (a) => a.KeyValueStoreARN === kvsArn
       );
-      await cf.send(new PublishCfFunctionCommand({ Name: fnName, IfMatch: updateRes.ETag }));
-      functionArn = updateRes.FunctionSummary?.FunctionMetadata?.FunctionARN || functionArn;
+
+      let codeMatches = false;
+      if (runtimeMatches && kvsMatches) {
+        try {
+          const liveFn = await cf.send(
+            new GetCfFunctionCommand({ Name: fnName, Stage: 'LIVE' })
+          );
+          if (liveFn.FunctionCode) {
+            codeMatches = Buffer.from(liveFn.FunctionCode).toString('utf-8') === fnCodeStr;
+          }
+        } catch {
+          codeMatches = false;
+        }
+      }
+
+      if (!runtimeMatches || !kvsMatches || !codeMatches) {
+        const updateRes = await cf.send(
+          new UpdateCfFunctionCommand({
+            Name: fnName,
+            IfMatch: desc.ETag,
+            FunctionConfig: desiredFnConfig,
+            FunctionCode: fnCode,
+          })
+        );
+        const pub = await cf.send(
+          new PublishCfFunctionCommand({ Name: fnName, IfMatch: updateRes.ETag })
+        );
+        functionArn =
+          pub.FunctionSummary?.FunctionMetadata?.FunctionARN ||
+          updateRes.FunctionSummary?.FunctionMetadata?.FunctionARN ||
+          functionArn;
+      }
     } catch (err: any) {
       if (err.name === 'NoSuchFunctionExists') {
         const createRes = await cf.send(
           new CreateCfFunctionCommand({
             Name: fnName,
-            FunctionConfig: {
-              Comment: 'Dynamic Subdomain Routing managed by lwf',
-              Runtime: 'cloudfront-js-2.0',
-            },
+            FunctionConfig: desiredFnConfig,
             FunctionCode: fnCode,
           })
         );
         const pub = await cf.send(
           new PublishCfFunctionCommand({ Name: fnName, IfMatch: createRes.ETag })
         );
-        functionArn = pub.FunctionSummary?.FunctionMetadata?.FunctionARN || '';
+        functionArn =
+          pub.FunctionSummary?.FunctionMetadata?.FunctionARN ||
+          createRes.FunctionSummary?.FunctionMetadata?.FunctionARN ||
+          '';
+      } else {
+        throw err;
       }
     }
 
-    // 3. Associate function with DefaultCacheBehavior viewer-request if not already associated
-    if (functionArn && DistributionConfig.DefaultCacheBehavior) {
-      const currentAssoc =
-        DistributionConfig.DefaultCacheBehavior.FunctionAssociations?.Items || [];
-      const hasAssoc = currentAssoc.some(
-        (a) => a.EventType === 'viewer-request' && a.FunctionARN?.includes(fnName)
+    // 3. Attach router function to DefaultCacheBehavior viewer-request only if not already attached
+    if (functionArn) {
+      const { DistributionConfig, ETag } = await cf.send(
+        new GetDistributionConfigCommand({ Id: distId })
       );
-      if (!hasAssoc) {
-        currentAssoc.push({
-          EventType: 'viewer-request',
-          FunctionARN: functionArn,
-        });
-        DistributionConfig.DefaultCacheBehavior.FunctionAssociations = {
-          Quantity: currentAssoc.length,
-          Items: currentAssoc,
-        };
+
+      if (!DistributionConfig) {
+        throw new Error(`Failed to retrieve configuration for CloudFront distribution ${distId}`);
+      }
+
+      if (DistributionConfig.DefaultCacheBehavior) {
+        const currentAssoc =
+          DistributionConfig.DefaultCacheBehavior.FunctionAssociations?.Items || [];
+        const hasLwfAssoc = currentAssoc.some(
+          (a) => a.EventType === 'viewer-request' && a.FunctionARN?.includes(fnName)
+        );
+
+        if (!hasLwfAssoc) {
+          const conflictingAssoc = currentAssoc.find((a) => a.EventType === 'viewer-request');
+          if (conflictingAssoc) {
+            throw new Error(
+              `CloudFront distribution '${distId}' already has a viewer-request function (${conflictingAssoc.FunctionARN}) attached to DefaultCacheBehavior. Integrate KVS lookup into that function and configure CloudFront.SubdomainRouting.KeyValueStoreArn to manage routes without modifying the distribution.`
+            );
+          }
+
+          ui.info(
+            `Attaching CloudFront router function '${ui.colors.bold(fnName)}' to distribution ${ui.colors.bold(distId)}...`
+          );
+          const nextAssoc = [
+            ...currentAssoc,
+            {
+              EventType: 'viewer-request' as const,
+              FunctionARN: functionArn,
+            },
+          ];
+          DistributionConfig.DefaultCacheBehavior.FunctionAssociations = {
+            Quantity: nextAssoc.length,
+            Items: nextAssoc,
+          };
+
+          await cf.send(
+            new UpdateDistributionCommand({
+              Id: distId,
+              DistributionConfig,
+              IfMatch: ETag,
+            })
+          );
+        }
       }
     }
 
-    // 4. Update Distribution
-    await cf.send(
-      new UpdateDistributionCommand({
-        Id: distId,
-        DistributionConfig,
-        IfMatch: ETag,
-      })
-    );
+    // 4. Upsert subdomain route entry into KVS
+    await this.upsertSubdomainRouteInKvs(kvsArn, subdomain, {
+      domain: domainName,
+      oac: useCloudFrontOac,
+      timeout,
+    });
     ui.success(
-      `CloudFront distribution ${ui.colors.bold(distId)} updated with routing for ${ui.colors.cyan(
+      `CloudFront distribution ${ui.colors.bold(distId)} updated with KVS routing for ${ui.colors.cyan(
         subdomain
       )}!`
     );
   }
 
   /**
-   * Remove Origin and Routing from CloudFront distribution on destroy.
+   * Remove Subdomain Routing entry from CloudFront KeyValueStore on destroy.
+   * Never mutates DistributionConfig.
    */
   async cleanupCloudFrontSubdomainRouting(distArn: string): Promise<void> {
     const distId = distArn.split('/').pop() || distArn;
-    const cf = new CloudFrontClient({});
-    const originId = `lwf-origin-${this.config.name}`;
+    const subdomain =
+      this.config.cloudfront?.subdomainRouting?.subdomain || 'preview';
+    const configuredKvsArn = this.config.cloudfront?.subdomainRouting?.keyValueStoreArn;
 
     try {
-      const { DistributionConfig, ETag } = await cf.send(
-        new GetDistributionConfigCommand({ Id: distId })
-      );
-      if (!DistributionConfig || !DistributionConfig.Origins?.Items) return;
-
-      const origins = DistributionConfig.Origins.Items.filter((o) => o.Id !== originId);
-      if (origins.length !== DistributionConfig.Origins.Items.length) {
-        DistributionConfig.Origins = {
-          Quantity: origins.length,
-          Items: origins,
-        };
-        await cf.send(
-          new UpdateDistributionCommand({
-            Id: distId,
-            DistributionConfig,
-            IfMatch: ETag,
-          })
-        );
-        ui.success(`Removed origin '${originId}' from CloudFront distribution ${distId}.`);
+      let kvsArn = configuredKvsArn;
+      if (!kvsArn) {
+        const cf = new CloudFrontClient({});
+        const kvsName = this.getKvsName(distId);
+        try {
+          const desc = await cf.send(new DescribeCfKvsCommand({ Name: kvsName }));
+          kvsArn = desc.KeyValueStore?.ARN;
+        } catch (err: any) {
+          if (err.name === 'EntityNotFound' || err.name === 'ResourceNotFoundException') {
+            return;
+          }
+          throw err;
+        }
       }
+
+      if (!kvsArn) {
+        return;
+      }
+
+      await this.deleteSubdomainRouteFromKvs(kvsArn, subdomain);
+      ui.success(
+        `Removed subdomain route '${subdomain}' from CloudFront KeyValueStore for distribution ${distId}.`
+      );
     } catch (err: any) {
-      ui.warn(`Could not clean up CloudFront distribution: ${err.message}`);
+      ui.warn(`Could not clean up CloudFront subdomain route: ${err.message}`);
     }
   }
 
@@ -884,9 +992,10 @@ function handler(event) {
     if (this.config.cloudfront?.subdomainRouting?.enabled) {
       const routingSub = this.config.cloudfront.subdomainRouting.subdomain;
       const previewUrl = this.config.cloudfront.subdomainRouting.previewUrl;
-      const originId = `lwf-origin-${this.config.name}`;
+      const kvsTarget =
+        this.config.cloudfront.subdomainRouting.keyValueStoreArn || 'auto-managed KeyValueStore';
       ui.info(
-        `Preview Routing: Subdomain ${ui.colors.cyan(routingSub)} routes to Origin '${ui.colors.bold(originId)}'`
+        `Preview Routing: Subdomain ${ui.colors.cyan(routingSub)} routes via ${ui.colors.bold(kvsTarget)} (cf.updateRequestOrigin)`
       );
       if (previewUrl) {
         ui.info(`Expected Preview URL: ${ui.colors.green(previewUrl)}`);
@@ -991,21 +1100,14 @@ function handler(event) {
     ) {
       const endpointList = Object.values(endpoints);
       if (this.config.cloudfront.subdomainRouting?.enabled) {
-        ui.step(4, 5, 'Synchronizing CloudFront subdomain routing & origin');
+        ui.step(4, 5, 'Synchronizing CloudFront KVS subdomain routing');
         const firstEndpoint = endpointList[0];
-        try {
-          const sharedOacId = this.config.cloudfront.oac
-            ? await this.ensureCloudFrontOac()
-            : undefined;
-          for (const distArn of this.config.cloudfront.distributionArns) {
-            try {
-              await this.syncCloudFrontSubdomainRouting(distArn, firstEndpoint, sharedOacId);
-            } catch (err: any) {
-              ui.warn(`CloudFront subdomain routing notice: ${err.message}`);
-            }
+        for (const distArn of this.config.cloudfront.distributionArns) {
+          try {
+            await this.syncCloudFrontSubdomainRouting(distArn, firstEndpoint);
+          } catch (err: any) {
+            ui.warn(`CloudFront subdomain routing notice: ${err.message}`);
           }
-        } catch (err: any) {
-          ui.warn(`CloudFront OAC notice: ${err.message}`);
         }
         ui.step(5, 5, 'Finalizing deployment');
       } else if (this.config.cloudfront.oac) {
