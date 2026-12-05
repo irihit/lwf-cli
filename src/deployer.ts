@@ -31,6 +31,7 @@ import {
   NoSuchEntityException,
 } from '@aws-sdk/client-iam';
 import {
+  createCloudFrontClients,
   getOacName as getCloudFrontOacName,
   ensureCloudFrontOac as ensureOac,
   syncCloudFrontOac as syncOac,
@@ -42,6 +43,8 @@ import { LwfConfig, DeployResult, PackageResult, DeploymentState } from './types
 import { createPackage } from './packager.js';
 
 export class Deployer {
+  private readonly cfClients = createCloudFrontClients();
+
   constructor(public config: LwfConfig) {}
 
   /**
@@ -330,7 +333,7 @@ export class Deployer {
    * Ensure a CloudFront Origin Access Control (OAC) for Lambda Function URLs exists.
    */
   async ensureCloudFrontOac(cfClient?: Parameters<typeof ensureOac>[0]): Promise<string> {
-    return await ensureOac(cfClient);
+    return await ensureOac(cfClient ?? this.cfClients.getCloudFrontClient());
   }
 
   /**
@@ -341,12 +344,15 @@ export class Deployer {
     endpointUrls: string[],
     resolvedOacId?: string
   ): Promise<void> {
-    await syncOac({
-      distArn,
-      functionName: this.config.name,
-      endpointUrls,
-      resolvedOacId,
-    });
+    await syncOac(
+      {
+        distArn,
+        functionName: this.config.name,
+        endpointUrls,
+        resolvedOacId,
+      },
+      this.cfClients.getCloudFrontClient()
+    );
   }
 
   /**
@@ -357,14 +363,17 @@ export class Deployer {
     distArn: string,
     endpointUrl: string
   ): Promise<void> {
-    await syncSubdomainRouting({
-      distArn,
-      endpointUrl,
-      subdomain: this.config.cloudfront?.subdomainRouting?.subdomain || 'preview',
-      oac: this.config.cloudfront?.oac ?? false,
-      timeout: this.config.timeout,
-      keyValueStoreArn: this.config.cloudfront?.subdomainRouting?.keyValueStoreArn,
-    });
+    await syncSubdomainRouting(
+      {
+        distArn,
+        endpointUrl,
+        subdomain: this.config.cloudfront?.subdomainRouting?.subdomain || 'preview',
+        oac: this.config.cloudfront?.oac ?? false,
+        timeout: this.config.timeout,
+        keyValueStoreArn: this.config.cloudfront?.subdomainRouting?.keyValueStoreArn,
+      },
+      { clients: this.cfClients }
+    );
   }
 
   /**
@@ -372,11 +381,14 @@ export class Deployer {
    * Never mutates DistributionConfig.
    */
   async cleanupCloudFrontSubdomainRouting(distArn: string): Promise<void> {
-    await cleanupSubdomainRouting({
-      distArn,
-      subdomain: this.config.cloudfront?.subdomainRouting?.subdomain || 'preview',
-      keyValueStoreArn: this.config.cloudfront?.subdomainRouting?.keyValueStoreArn,
-    });
+    await cleanupSubdomainRouting(
+      {
+        distArn,
+        subdomain: this.config.cloudfront?.subdomainRouting?.subdomain || 'preview',
+        keyValueStoreArn: this.config.cloudfront?.subdomainRouting?.keyValueStoreArn,
+      },
+      { clients: this.cfClients }
+    );
   }
 
   /**

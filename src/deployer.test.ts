@@ -499,4 +499,147 @@ export default {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test('reuses a single CloudFrontClient across ensureCloudFrontOac and multiple syncCloudFrontOac calls', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-reuse-oac-'));
+    try {
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  lambda: { FunctionName: 'cf-reuse-oac' },
+  cloudfront: {
+    DistributionArns: [
+      'arn:aws:cloudfront::123456789012:distribution/E1DISTONE11111',
+      'arn:aws:cloudfront::123456789012:distribution/E2DISTTWO22222',
+    ],
+  },
+};
+`,
+        'utf-8'
+      );
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const seenCfClients = new Set<unknown>();
+      t.mock.method(CloudFrontClient.prototype, 'send', async function (this: unknown, cmd: any) {
+        seenCfClients.add(this);
+        if (cmd instanceof ListOriginAccessControlsCommand) {
+          return {
+            OriginAccessControlList: {
+              IsTruncated: false,
+              Quantity: 1,
+              Items: [
+                {
+                  Id: 'EOACSHARED1',
+                  Name: 'lwf-lambda-oac',
+                  OriginAccessControlOriginType: 'lambda',
+                },
+              ],
+            },
+          };
+        }
+        if (cmd instanceof GetDistributionConfigCommand) {
+          return {
+            ETag: 'ETAG-1',
+            DistributionConfig: {
+              Origins: {
+                Quantity: 1,
+                Items: [
+                  {
+                    Id: 'origin-1',
+                    DomainName: 'fn.lambda-url.ap-northeast-1.on.aws',
+                    OriginAccessControlId: 'EOACSHARED1',
+                  },
+                ],
+              },
+            },
+          };
+        }
+        throw new Error(`Unexpected CloudFront command: ${cmd.constructor.name}`);
+      });
+
+      const config = await loadConfig(cfgPath);
+      const deployer = new Deployer(config);
+      const oacId = await deployer.ensureCloudFrontOac();
+      await deployer.syncCloudFrontOac(
+        'arn:aws:cloudfront::123456789012:distribution/E1DISTONE11111',
+        ['https://fn.lambda-url.ap-northeast-1.on.aws/'],
+        oacId
+      );
+      await deployer.syncCloudFrontOac(
+        'arn:aws:cloudfront::123456789012:distribution/E2DISTTWO22222',
+        ['https://fn.lambda-url.ap-northeast-1.on.aws/'],
+        oacId
+      );
+
+      assert.equal(seenCfClients.size, 1, 'Expected a single reused CloudFrontClient instance');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('reuses a single CloudFrontKeyValueStoreClient across sync and cleanup calls', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lwf-cf-reuse-kvs-'));
+    try {
+      const kvsArn =
+        'arn:aws:cloudfront::123456789012:key-value-store/11111111-2222-3333-4444-555555555555';
+      const cfgPath = path.join(tmpDir, 'lwf.config.ts');
+      fs.writeFileSync(
+        cfgPath,
+        `
+export default {
+  lambda: { FunctionName: 'cf-reuse-kvs' },
+  cloudfront: {
+    DistributionArns: [
+      'arn:aws:cloudfront::123456789012:distribution/E1DISTONE11111',
+      'arn:aws:cloudfront::123456789012:distribution/E2DISTTWO22222',
+    ],
+    SubdomainRouting: {
+      Domain: 'preview.example.com',
+      KeyValueStoreArn: '${kvsArn}',
+    },
+  },
+};
+`,
+        'utf-8'
+      );
+      fs.writeFileSync(path.join(tmpDir, 'index.js'), 'export default {};', 'utf-8');
+
+      const seenKvsClients = new Set<unknown>();
+      t.mock.method(
+        CloudFrontKeyValueStoreClient.prototype,
+        'send',
+        async function (this: unknown, cmd: any) {
+          seenKvsClients.add(this);
+          if (cmd instanceof DescribeKvsDataCommand) return { ETag: 'ETAG-1' };
+          if (cmd instanceof PutKeyCommand) return { ETag: 'ETAG-2' };
+          if (cmd instanceof DeleteKeyCommand) return { ETag: 'ETAG-3' };
+          throw new Error(`Unexpected KVS command: ${cmd.constructor.name}`);
+        }
+      );
+
+      const config = await loadConfig(cfgPath, { subdomain: '10' });
+      const deployer = new Deployer(config);
+      await deployer.syncCloudFrontSubdomainRouting(
+        'arn:aws:cloudfront::123456789012:distribution/E1DISTONE11111',
+        'https://fn.lambda-url.ap-northeast-1.on.aws/'
+      );
+      await deployer.syncCloudFrontSubdomainRouting(
+        'arn:aws:cloudfront::123456789012:distribution/E2DISTTWO22222',
+        'https://fn.lambda-url.ap-northeast-1.on.aws/'
+      );
+      await deployer.cleanupCloudFrontSubdomainRouting(
+        'arn:aws:cloudfront::123456789012:distribution/E1DISTONE11111'
+      );
+
+      assert.equal(
+        seenKvsClients.size,
+        1,
+        'Expected a single reused CloudFrontKeyValueStoreClient instance'
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

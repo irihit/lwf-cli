@@ -3,7 +3,7 @@
  */
 
 import {
-  CloudFrontClient,
+  type CloudFrontClient,
   GetDistributionConfigCommand,
   UpdateDistributionCommand,
   CreateOriginAccessControlCommand,
@@ -12,6 +12,7 @@ import {
   OriginAccessControlAlreadyExists,
 } from '@aws-sdk/client-cloudfront';
 import * as ui from '../ui.js';
+import { createCloudFrontClient } from './client.js';
 
 export interface SyncCloudFrontOacOptions {
   distArn: string;
@@ -31,7 +32,7 @@ export function getOacName(): string {
  * Ensure a CloudFront Origin Access Control (OAC) for Lambda Function URLs exists.
  */
 export async function ensureCloudFrontOac(cfClient?: CloudFrontClient): Promise<string> {
-  const cf = cfClient ?? new CloudFrontClient({});
+  const cf = cfClient ?? createCloudFrontClient();
   const oacName = getOacName();
 
   const findExistingOac = async (): Promise<string | undefined> => {
@@ -108,7 +109,7 @@ export async function syncCloudFrontOac(
   cfClient?: CloudFrontClient
 ): Promise<void> {
   const distId = options.distArn.split('/').pop() || options.distArn;
-  const cf = cfClient ?? new CloudFrontClient({});
+  const cf = cfClient ?? createCloudFrontClient();
   const oacId = options.resolvedOacId || (await ensureCloudFrontOac(cf));
   const originId = `lwf-origin-${options.functionName}`;
   const endpointDomains = new Set(
